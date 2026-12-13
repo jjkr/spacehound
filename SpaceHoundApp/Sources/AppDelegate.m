@@ -6,6 +6,7 @@
 #import "SHLogging.h"
 #import "SHPermissions.h"
 #import "SHRuntimeHost.h"
+#import "SHSecureInput.h"
 #import "SHSentryMonitoring.h"
 #import "SHSettingsWindowController.h"
 #import "SHUpdateChannel.h"
@@ -18,6 +19,11 @@
 @property(nonatomic, strong) NSMenuItem *runtimeErrorItem;
 @property(nonatomic, strong) NSMenuItem *grantAccessItem;
 @property(nonatomic, strong) NSMenuItem *testCrashItem;
+@property(nonatomic, strong) NSMenuItem *secureInputItem;
+@property(nonatomic, strong) NSMenuItem *secureInputHintItem;
+@property(nonatomic, strong, nullable) NSTimer *secureInputPollTimer;
+@property(nonatomic, assign) BOOL secureInputActive;
+@property(nonatomic, copy, nullable) NSString *secureInputHolder;
 @property(nonatomic, strong) SHRuntimeHost *runtimeHost;
 @property(nonatomic, strong) SHSettingsWindowController *settingsWindowController;
 @property(nonatomic, strong, nullable) NSTimer *accessibilityPollTimer;
@@ -104,6 +110,22 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   self.grantAccessItem.hidden = YES;
   [self.statusMenu addItem:self.grantAccessItem];
 
+  // Revealed only while another process holds Secure Event Input; see
+  // refreshSecureInputState.
+  self.secureInputItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+  self.secureInputItem.enabled = NO;
+  self.secureInputItem.hidden = YES;
+  self.secureInputItem.image =
+      [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle"
+               accessibilityDescription:@"Hotkeys blocked by Secure Input"];
+  [self.statusMenu addItem:self.secureInputItem];
+
+  self.secureInputHintItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+  self.secureInputHintItem.enabled = NO;
+  self.secureInputHintItem.hidden = YES;
+  self.secureInputHintItem.indentationLevel = 1;
+  [self.statusMenu addItem:self.secureInputHintItem];
+
   [self.statusMenu addItem:[NSMenuItem separatorItem]];
 
   NSMenuItem *settingsItem =
@@ -176,6 +198,7 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   }
 
   [self startRuntimeOrRequestAccess];
+  [self startSecureInputMonitoring];
   os_log_info(SHLogLifecycle(), "Application launch setup completed");
 }
 
@@ -262,6 +285,8 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   os_log_info(SHLogLifecycle(), "Application will terminate");
   [self.accessibilityPollTimer invalidate];
   self.accessibilityPollTimer = nil;
+  [self.secureInputPollTimer invalidate];
+  self.secureInputPollTimer = nil;
   [self.runtimeHost stop];
 }
 
@@ -287,6 +312,8 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   }
   const BOOL optionHeld = (NSEvent.modifierFlags & NSEventModifierFlagOption) != 0;
   self.testCrashItem.hidden = !optionHeld;
+  // Don't make the menu wait out the poll interval to show the current state.
+  [self refreshSecureInputState];
 }
 
 // The status menu auto-enables its items, so the test-crash item's state has
@@ -401,6 +428,12 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   }
   button.title = title;
   CGFloat length = SHStatusItemLengthForTitle(title);
+  // Make room for a badge shown beside the Space number (see
+  // applySecureInputBadge). A badge with no number keeps the square item.
+  if (button.image != nil && title.length > 0) {
+    static const CGFloat kImageSpacing = 4.0;
+    length += ceil(button.image.size.width) + kImageSpacing;
+  }
   if (self.statusItem.length != length) {
     self.statusItem.length = length;
   }
@@ -447,6 +480,7 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   }
   self.grantAccessItem.hidden = YES;
   self.runtimeErrorItem.hidden = YES;
+  [self applySecureInputBadge];
 }
 
 - (void)presentAccessibilityPrompt {
@@ -510,6 +544,80 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
                                           [weakSelf enterReadyState];
                                           [weakSelf.runtimeHost start];
                                         }];
+}
+
+#pragma mark - Secure Event Input
+
+// Secure Event Input withholds every keystroke from the event tap while gestures
+// still arrive, so hotkeys die silently while swipes keep working. Nothing
+// notifies when it changes, so poll it; the check is a cheap WindowServer query.
+- (void)startSecureInputMonitoring {
+  if (self.secureInputPollTimer != nil) {
+    return;
+  }
+  [self refreshSecureInputState];
+  __weak typeof(self) weakSelf = self;
+  self.secureInputPollTimer =
+      [NSTimer scheduledTimerWithTimeInterval:2.0
+                                      repeats:YES
+                                        block:^(NSTimer *timer) {
+                                          (void)timer;
+                                          [weakSelf refreshSecureInputState];
+                                        }];
+  self.secureInputPollTimer.tolerance = 0.5;
+}
+
+- (void)refreshSecureInputState {
+  const BOOL active = [SHSecureInput isEnabled];
+  NSString *holder = active ? ([SHSecureInput holderName] ?: @"Another app") : nil;
+  if (active == self.secureInputActive &&
+      (holder == self.secureInputHolder || [holder isEqualToString:self.secureInputHolder])) {
+    return;
+  }
+  self.secureInputActive = active;
+  self.secureInputHolder = holder;
+
+  if (active) {
+    os_log_info(SHLogPermissions(), "Secure Event Input is on; hotkeys are blocked (holder=%{public}@)",
+                holder);
+    self.secureInputItem.title =
+        [NSString stringWithFormat:@"Hotkeys blocked: %@ has Secure Input on", holder];
+    if ([SHSecureInput holderIsLoginWindow]) {
+      self.secureInputHintItem.title = @"Lock and unlock your Mac to clear it";
+    } else {
+      self.secureInputHintItem.title =
+          [NSString stringWithFormat:@"Leave the password field in %@, or quit it", holder];
+    }
+  } else {
+    os_log_info(SHLogPermissions(), "Secure Event Input is off; hotkeys are available");
+  }
+  self.secureInputItem.hidden = !active;
+  self.secureInputHintItem.hidden = !active;
+  [self applySecureInputBadge];
+}
+
+// Puts a warning badge beside the Space number while Secure Event Input blocks
+// hotkeys. The Accessibility and runtime-error states have their own badge and
+// keep it.
+- (void)applySecureInputBadge {
+  NSStatusBarButton *button = self.statusItem.button;
+  if (button == nil) {
+    return;
+  }
+  button.toolTip = self.secureInputActive ? self.secureInputItem.title : @"SpaceHound";
+  if (!self.grantAccessItem.hidden || !self.runtimeErrorItem.hidden) {
+    return;
+  }
+  if (self.secureInputActive) {
+    NSImage *warning = [NSImage imageWithSystemSymbolName:@"exclamationmark.triangle"
+                                 accessibilityDescription:@"Hotkeys blocked by Secure Input"];
+    warning.template = YES;
+    button.image = warning;
+    button.imagePosition = NSImageLeading;
+  } else {
+    button.image = nil;
+  }
+  [self setMenuBarTitle:button.title];
 }
 
 @end
