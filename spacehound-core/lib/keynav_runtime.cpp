@@ -18,6 +18,7 @@
 #include <spacehound/keynav_scroll.hpp>
 
 #include "internal/keynav_ax.hpp"
+#include "internal/keynav_hinter.hpp"
 #include "internal/logging.hpp"
 
 namespace spacehound::keynav {
@@ -428,6 +429,11 @@ auto controller::focus_for(const std::shared_ptr<const runtime_settings> &settin
     return focus;
   }
   focus.kind = read.menu_open ? focus_kind::menu : classify(read.attributes);
+  if (focus.kind == focus_kind::unknown) {
+    // Perhaps an Electron app whose tree is not built yet (one that was in
+    // front before SpaceHound started): the next key will find it.
+    app_activated(*settings);
+  }
   if (!read.bundle_id.empty()) {
     focus.rule = resolve_rules(settings->user_rules, builtin_rules(), read.bundle_id, read.url);
   }
@@ -530,6 +536,30 @@ void controller::start_hints(bool new_tab, const runtime_settings &settings) {
                                       .status_items = status_items_.snapshot(),
                                       .menu_directions = std::move(directions)});
   status_items_.refresh();  // for the next session: this one has its snapshot
+}
+
+void controller::app_activated(const runtime_settings &settings, pid_t pid) {
+  if (!settings.enabled || !settings.chromium_accessibility || paused_.load(std::memory_order_relaxed)) {
+    return;
+  }
+  // The pid rides in the context pointer.
+  reader_.async(
+      [](void *context) {
+        auto pid = static_cast<pid_t>(reinterpret_cast<std::intptr_t>(context));
+        if (pid == 0) {
+          // AX can still report the previous app for a moment after a
+          // switch, so callers that know the pid pass it.
+          auto system_wide = ax::ui_element::create_system_wide();
+          const auto app = copy_element(system_wide.view(), cf::string_view{kAXFocusedApplicationAttribute});
+          if (!app || app.view().get_pid(pid) != kAXErrorSuccess) {
+            return;
+          }
+        }
+        if (pid != getpid()) {
+          (void)enable_manual_accessibility(pid);
+        }
+      },
+      reinterpret_cast<void *>(static_cast<std::intptr_t>(pid)));
 }
 
 void controller::cancel_hints(const char *reason) {

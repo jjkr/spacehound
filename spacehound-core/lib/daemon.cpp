@@ -940,6 +940,10 @@ class runtime::impl final {
     auto *self = static_cast<impl *>(context);
     if (self != nullptr) {
       self->context.keyboard_navigation.cancel_hints("app-switch");
+      const auto pid = ns::workspace::shared().frontmost_application_pid();
+      if (const auto config = self->context.config.load(); config && pid) {
+        self->context.keyboard_navigation.app_activated(config->keyboard_navigation, *pid);
+      }
     }
   }
 

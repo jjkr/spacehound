@@ -672,6 +672,25 @@ positioning, and window managers have hit those bugs. Use it only if the spike
 shows a Chromium browser ignores `AXManualAccessibility`, and then only while
 hints are being collected.
 
+**Revised after Phase 4.** Phase 3 set the attribute only at an app's first
+hint collection. That was a chicken-and-egg problem. Until the tree exists, a
+focus read finds no focused element at all (`kAXErrorNoValue`). The focus is
+then unknown, so every key passes, `f` included, and hints never ran to set
+the attribute. Obsidian did nothing at all.
+
+The attribute is now set, once per process (`enable_manual_accessibility`):
+
+- **When an app comes forward**, with the pid of the new frontmost app from
+  the activation notification. AX can still report the previous app at that
+  moment.
+- **When a focus read comes back unknown**, for an app that was already in
+  front when SpaceHound started. The next key then finds the tree.
+- **At hint collection** as before. It waits only for whatever remains of the
+  300 ms the tree takes to build.
+
+There's no bundle detection: other apps refuse the attribute at once
+(~0.1 ms).
+
 Cost: enabling the tree adds renderer CPU and memory. The
 `enableChromiumAccessibility` setting lets users opt out, at the price of
 hints and focus detection degrading in those apps.
@@ -1024,6 +1043,9 @@ Status: ✅ done.
   - After use: hint mode on a menu took every key, so `j`/`k` did nothing
     until `Esc` ended it. Now labels and direction keys work together on a
     menu (§2.3, item 7).
+  - After use: nothing worked in Obsidian, because an Electron app's tree was
+    switched on only by hints, which never ran. It is now switched on when
+    the app comes forward (§6.5).
 - **Deferred:**
   - SpaceHound's own status item gets no hint: AX calls on our own elements
     are unsafe off the main thread. A presenter callback could add it

@@ -9,9 +9,11 @@
 #include <array>
 #include <chrono>
 #include <deque>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 
 #include <spacehound/cf.hpp>
@@ -556,12 +558,14 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
   result.pid = pid;
   (void)app.view().set_messaging_timeout(element_timeout_seconds);
 
-  if (options.chromium_accessibility && state.manual_accessibility_tried.insert(pid).second) {
-    // Chromium and Electron build their tree on request; other apps refuse
-    // the attribute at once.
-    if (app.view().set_attribute_value(ax::manual_accessibility_attribute, cf::type_view{kCFBooleanTrue}) ==
-        kAXErrorSuccess) {
-      std::this_thread::sleep_for(manual_accessibility_settle);
+  if (options.chromium_accessibility) {
+    // Usually switched on already, when the app came forward: then only what
+    // is left of the settle time is waited.
+    if (const auto since = enable_manual_accessibility(pid)) {
+      const auto ready = *since + manual_accessibility_settle;
+      if (clock::now() < ready) {
+        std::this_thread::sleep_until(ready);
+      }
     }
   }
 
@@ -616,6 +620,31 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
                               .in_menu = target.in_menu});
   }
   return result;
+}
+
+auto enable_manual_accessibility(pid_t pid) -> std::optional<clock::time_point> {
+  static std::mutex mutex;
+  static std::unordered_map<pid_t, std::optional<clock::time_point>> asked;  // pid reuse is rare and harmless
+  {
+    const std::lock_guard lock{mutex};
+    if (const auto found = asked.find(pid); found != asked.end()) {
+      return found->second;
+    }
+  }
+  auto app = ax::ui_element::create_application(pid);
+  std::optional<clock::time_point> accepted;
+  if (app) {
+    (void)app.view().set_messaging_timeout(element_timeout_seconds);
+    const AXError error =
+        app.view().set_attribute_value(ax::manual_accessibility_attribute, cf::type_view{kCFBooleanTrue});
+    if (error == kAXErrorSuccess) {
+      accepted = clock::now();
+    }
+    os_log_debug(diagnostics::keyboard_navigation_log(),
+                 "AXManualAccessibility (pid=%{public}d error=%{public}d)", pid, static_cast<int>(error));
+  }
+  const std::lock_guard lock{mutex};
+  return asked.try_emplace(pid, accepted).first->second;
 }
 
 auto activation_name(activation value) -> const char * {

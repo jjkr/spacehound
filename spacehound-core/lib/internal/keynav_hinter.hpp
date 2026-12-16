@@ -11,8 +11,10 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <sys/types.h>
 
+#include <chrono>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -64,11 +66,18 @@ struct collect_result final {
   std::size_t status_items = 0;
 };
 
-// Remembers which apps had AXManualAccessibility switched on (AX queue only).
+// AX queue only.
 struct collector_state final {
   ax::ui_element system_wide = ax::ui_element::create_system_wide();
-  std::unordered_set<pid_t> manual_accessibility_tried;
 };
+
+// Chromium and Electron apps build their accessibility tree only once a
+// client sets AXManualAccessibility; until then a focus read finds nothing
+// and every key passes. Asks each app once (other apps refuse at once, in
+// ~0.1 ms); returns when the app accepted, so a caller can wait out the rest
+// of the time the tree takes to build. AX queue only (any thread is safe;
+// the call blocks on the app).
+[[nodiscard]] auto enable_manual_accessibility(pid_t pid) -> std::optional<std::chrono::steady_clock::time_point>;
 
 // The items of the open menus, if any; otherwise the targets in the focused
 // app's focused window, its menu bar, and the status items. Empty for

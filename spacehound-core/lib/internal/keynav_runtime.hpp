@@ -142,6 +142,11 @@ class controller final {
   void start_hints(bool new_tab, const runtime_settings &settings);
   void cancel_hints(const char *reason);
 
+  // Another app came forward (any thread). A Chromium or Electron app gets
+  // its accessibility tree switched on now, so its first keys can be read.
+  // `pid` 0: the app AX reports as focused.
+  void app_activated(const runtime_settings &settings, pid_t pid = 0);
+
   // An autorepeat of a held scroll hotkey: true when it is ours (swallow it).
   auto hotkey_repeat(std::uint16_t key_code, const runtime_settings &settings) -> bool;
   // A key-up: true when it ends a held scroll hotkey (swallow it).

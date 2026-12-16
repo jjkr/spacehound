@@ -600,6 +600,25 @@ Synthetic hovering didn't bring up a tooltip, so whether tooltips sit at the
 menu level wasn't settled. It no longer matters: a window there counts as a
 menu only when it holds an `AXMenu`.
 
+### Electron apps before their first hint
+
+Obsidian did nothing at all, not even in reading mode. A freshly launched
+Electron app reports no focused element (`kAXErrorNoValue`) even while it's in
+front, until a client sets `AXManualAccessibility`. Phase 3 set it only when
+collecting hints, and `f` passed through like every other key on an unknown
+focus. The probe's `electron` command checks the fix. With the runtime
+running, it brings a freshly launched app forward and presses no keys:
+
+| balenaEtcher, freshly launched | Focus |
+| --- | --- |
+| Brought forward, no runtime | none, still after 8 s |
+| Brought forward with the runtime | `AXWebArea`: switched on from the activation notification |
+
+The first attempt used AX's focused application inside the notification
+handler. That still named the previous app (TextEdit), so the handler now
+takes the pid of the new frontmost app from `NSWorkspace`. ArchiveWeb.page
+was tried first and dropped: it didn't come forward reliably.
+
 ## Still to verify (moved into later phases)
 
 | Item | Phase |
@@ -610,7 +629,7 @@ menu only when it holds an `AXMenu`.
 | Scrolling in Electron (Obsidian, VS Code) and terminals at the window or web-area centre, with the real app | 5 |
 | SpaceHound's own non-activating panels with key focus (the system-wide read itself may run in-process). The hint overlay never takes key focus | 5 |
 | A nested scroll box under the target's centre takes the scroll (Chrome, Phase 0); pick another point | 6 |
-| Hints in Electron with the real app (Obsidian wouldn't come forward on this Space); Obsidian's focusable `AXGroup`s as targets (visual check) | 5 |
+| Hints in Electron with the real app; Obsidian's focusable `AXGroup`s as targets (visual check); Obsidian after a restart picks up its tree on activation | 5 |
 | Real heavy sites (the fixture is synthetic); hints across multiple displays | 5 |
 | Firefox `tabindex` elements and `contenteditable` regions (not in its predicate results) | 6 |
 | Overlays on status-item and pop-up button menus, on screen with the dev app (the checks used the recording presenter) | 5 |

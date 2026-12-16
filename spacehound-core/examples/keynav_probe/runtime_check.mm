@@ -1957,6 +1957,64 @@ auto keynav_collect_check(const std::vector<std::string> &bundles, const std::st
   return 0;
 }
 
+// Whether the runtime switches on an Electron app's accessibility tree when
+// the app comes forward, before any key: brings `bundle` forward with the
+// runtime running and reports whether its focused element can be read. Run
+// it on an app freshly launched, so its tree is not on yet. Presses no keys.
+auto keynav_electron_check(const std::string &settings_path, const std::string &bundle) -> int {
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  NSArray<NSRunningApplication *> *apps =
+      [NSRunningApplication runningApplicationsWithBundleIdentifier:@(bundle.c_str())];
+  if (apps.count == 0) {
+    std::printf("%s is not running\n", bundle.c_str());
+    return 1;
+  }
+  const pid_t pid = apps.firstObject.processIdentifier;
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  auto focus_role = [&]() -> std::string {
+    CFTypeRef focused = nullptr;
+    const AXError error = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, &focused);
+    if (error != kAXErrorSuccess || focused == nullptr) {
+      return "none (error " + std::to_string(error) + ")";
+    }
+    auto role = string_attribute(static_cast<AXUIElementRef>(focused), kAXRoleAttribute);
+    CFRelease(focused);
+    return role;
+  };
+  if (!write_settings(settings_path, "")) {
+    return 1;
+  }
+  spacehound::daemon::runtime runtime;
+  if (auto started = runtime.start({.settings_path_override = settings_path, .hint_presenter = recording_presenter()});
+      !started) {
+    std::printf("runtime start failed: %s\n", started.error().message.c_str());
+    return 1;
+  }
+  pump(0.5);
+  std::printf("== %s\n", bundle.c_str());
+  std::system("/usr/bin/open -b com.apple.TextEdit");
+  pump(1.0);
+  std::printf("  in the background: focus %s\n", focus_role().c_str());
+  std::system(("/usr/bin/open -b " + bundle).c_str());
+  std::string role;
+  int waited = 0;
+  for (; waited < 2000; waited += 50) {
+    pump(0.05);
+    role = focus_role();
+    if (role.rfind("none", 0) != 0) {
+      break;
+    }
+  }
+  check("brought forward: its focus can be read", role.rfind("none", 0) != 0,
+        role + " after " + std::to_string(waited) + " ms");
+  runtime.stop();
+  CFRelease(app);
+  std::printf("== %d failure(s)\n", g_failures);
+  return g_failures == 0 ? 0 : 2;
+}
+
 // Posts one key press at the HID level, as a keyboard would (unmarked, so
 // SpaceHound treats it as real).
 auto keynav_press(int key_code) -> int {

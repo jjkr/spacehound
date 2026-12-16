@@ -53,6 +53,9 @@
 //         or pid plus `51` (window field), `win` (public window fields) and
 //         `loc` (window location), e.g. pid51loc. Run the fixture with
 //         KN_LOG_SCROLLS=1 (and KN_DUMP=1) to see what AppKit receives.
+//   electron SETTINGS BUNDLE
+//         Brings a freshly launched Electron app forward with the runtime
+//         running: its accessibility tree must come on without a key.
 //   menus SUBCOMMAND ...
 //         Phase 4 spike on menus and status items (see menu_spike.mm).
 
@@ -2127,6 +2130,7 @@ auto keynav_menu_spike(const std::vector<std::string> &args) -> int;
 auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int;
 auto keynav_collect_check(const std::vector<std::string> &bundles, const std::string &url_suffix) -> int;
 auto keynav_count_tabs(const std::string &bundle) -> int;
+auto keynav_electron_check(const std::string &settings_path, const std::string &bundle) -> int;
 auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int;
 auto keynav_browser_check(const std::string &settings_path, const std::string &url,
                           const std::vector<std::string> &bundles) -> int;
@@ -2178,6 +2182,9 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
     }
     if (command == "collect") {
       return keynav_collect_check(a.positional, "");
+    }
+    if (command == "electron" && a.positional.size() >= 2) {
+      return keynav_electron_check(a.positional[0], a.positional[1]);
     }
     if (command == "tabs" && !a.positional.empty()) {
       return keynav_count_tabs(a.positional[0]);

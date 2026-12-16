@@ -551,9 +551,34 @@ auto cmd_context(const std::string &bundle) -> int {
 auto cmd_url(const std::string &bundle) -> int {
   const pid_t pid = pid_for(bundle);
   AXUIElementRef app = AXUIElementCreateApplication(pid);
+  std::printf("== url %s\n", bundle.c_str());
+  {
+    AXError error = kAXErrorSuccess;
+    CFTypeRef before = attr(app, kAXFocusedUIElementAttribute, &error);
+    std::printf("  focus before: %s (error %d)\n", before ? role(static_cast<AXUIElementRef>(before)).c_str() : "none",
+                error);
+    if (before) CFRelease(before);
+    CFTypeRef manual = attr(app, CFSTR("AXManualAccessibility"), &error);
+    std::printf("  AXManualAccessibility: %s (error %d)\n",
+                manual == nullptr ? "unset" : (CFEqual(manual, kCFBooleanTrue) ? "true" : "false"), error);
+    if (manual) CFRelease(manual);
+    if (std::getenv("KN_MANUAL") != nullptr) {
+      const auto start = steady::now();
+      const AXError set = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+      std::printf("  set AXManualAccessibility: error %d in %.1f ms\n", set, ms_since(start));
+      for (int i = 0; i < 10; ++i) {
+        pump(0.05);
+        CFTypeRef after = attr(app, kAXFocusedUIElementAttribute, &error);
+        if (after) {
+          std::printf("  focus after %d ms: %s\n", (i + 1) * 50, role(static_cast<AXUIElementRef>(after)).c_str());
+          CFRelease(after);
+          break;
+        }
+      }
+    }
+  }
   CFTypeRef focused = attr(app, kAXFocusedUIElementAttribute);
   CFTypeRef window = attr(app, kAXFocusedWindowAttribute);
-  std::printf("== url %s\n", bundle.c_str());
   if (window) {
     CFTypeRef document = attr(static_cast<AXUIElementRef>(window), kAXDocumentAttribute);
     std::printf("  window AXDocument: %s\n", document ? "set" : "none");
