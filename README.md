@@ -144,7 +144,7 @@ to (in App Exposé, left/right switch apps as they do natively).
 | Action | Default shortcut |
 | --- | --- |
 | Toggle Mission Control | ⌥W |
-| Toggle App Exposé | ⌥E |
+| Toggle App Exposé | ⌥S |
 
 ### Keyboard Navigation
 

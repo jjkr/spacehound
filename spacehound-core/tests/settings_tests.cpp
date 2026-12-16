@@ -240,6 +240,17 @@ TEST(settings_tests, retired_keynav_hotkeys_are_dropped) {
   EXPECT_TRUE(loaded->hotkeys.at("keynav_leave_insert")->enabled);
 }
 
+TEST(settings_tests, expose_defaults_to_option_s) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(path, R"json({ "version": "1.0", "workspaceWrap": false, "displayWrap": true, "hotkeys": {} })json");
+  const auto loaded = settings::load(path);
+  ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+  ASSERT_TRUE(loaded->hotkeys.at("expose_toggle").has_value());
+  EXPECT_EQ(loaded->hotkeys.at("expose_toggle")->key, "s");
+  EXPECT_EQ(loaded->hotkeys.at("expose_toggle")->modifiers, std::vector<std::string>{"option"});
+}
+
 TEST(settings_tests, hint_characters_validation_is_public) {
   EXPECT_TRUE(settings::is_valid_hint_characters("sadfjkl"));
   EXPECT_FALSE(settings::is_valid_hint_characters("s"));

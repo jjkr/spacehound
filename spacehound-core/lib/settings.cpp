@@ -65,7 +65,7 @@ constexpr known_hotkey_default known_hotkey_defaults[] = {
     {"window_focus_next", "Tab", {"option"}, true},
     {"window_focus_prev", "Tab", {"option", "shift"}, true},
     {"mission_control_toggle", "w", {"option"}, true},
-    {"expose_toggle", "e", {"option"}, true},
+    {"expose_toggle", "s", {"option"}, true},
     {"keynav_leave_insert", "]", {"option"}, true},
     {"keynav_scroll_down", "j", {"option"}, true},
     {"keynav_scroll_up", "k", {"option"}, true},

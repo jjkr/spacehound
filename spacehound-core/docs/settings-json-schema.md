@@ -383,7 +383,7 @@ The canonical default document is:
     "window_focus_next": { "key": "Tab", "modifiers": ["option"], "enabled": true },
     "window_focus_prev": { "key": "Tab", "modifiers": ["option", "shift"], "enabled": true },
     "mission_control_toggle": { "key": "w", "modifiers": ["option"], "enabled": true },
-    "expose_toggle": { "key": "e", "modifiers": ["option"], "enabled": true },
+    "expose_toggle": { "key": "s", "modifiers": ["option"], "enabled": true },
     "keynav_leave_insert": { "key": "]", "modifiers": ["option"], "enabled": true },
     "keynav_scroll_down": { "key": "j", "modifiers": ["option"], "enabled": true },
     "keynav_scroll_up": { "key": "k", "modifiers": ["option"], "enabled": true },
