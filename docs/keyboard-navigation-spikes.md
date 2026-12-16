@@ -371,6 +371,19 @@ the end.
 | 40 × 1,000 px, unphased | ✅ | ✅ | ❌ ~2,200 px |
 | 20 × 5,000 px, phased | ✅ | ✅ | ✅ |
 
+Later (after Phase 5), the same experiment with the events spaced out, using
+the fixture page's position at the end of each burst:
+
+| Burst | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| 40 × 1,000 px, unphased, 8 ms apart | ✅ | ✅ | ✅ |
+| 20 × 5,000 px, unphased, 16 ms apart | ✅ | ✅ | ✅ |
+| 10 × 5,000 px, unphased, 50 ms apart | ✅ | ✅ | ❌ 11,890 px |
+| End / Home keys | ✅ | ✅ | ✅ |
+
+Firefox takes ~1,190 px from each spaced event. None of the browsers reports
+a rubber band in `scrollY`, so the bounce itself was judged by eye.
+
 In the native fixture, the phased burst overshot into a rubber-band bounce
 (4,680 px against a 4,661 px end). A `gg` sent 0.4 s later moved only
 ~175 px. Unphased pixel bursts stop at the end without bouncing. So jumps are

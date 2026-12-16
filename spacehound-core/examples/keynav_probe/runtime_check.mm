@@ -1790,14 +1790,26 @@ auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int {
     int events;
     int amount;
     bool phased;
+    int spacing_ms = 0;  // between events
+    bool keys = false;   // End / Home instead of scroll events
   };
   const variant variants[] = {
-      {"line 20x2000", kCGScrollEventUnitLine, 20, 2000, false},
       {"line 40x100", kCGScrollEventUnitLine, 40, 100, false},
-      {"line 60x30", kCGScrollEventUnitLine, 60, 30, false},
       {"pixel 20x5000", kCGScrollEventUnitPixel, 20, 5000, false},
       {"pixel 40x1000", kCGScrollEventUnitPixel, 40, 1000, false},
+      {"pixel 40x1000/8ms", kCGScrollEventUnitPixel, 40, 1000, false, 8},
+      {"pixel 20x5000/16ms", kCGScrollEventUnitPixel, 20, 5000, false, 16},
+      {"pixel 10x5000/50ms", kCGScrollEventUnitPixel, 10, 5000, false, 50},
       {"phased 20x5000", kCGScrollEventUnitPixel, 20, 5000, true},
+      {"keys End/Home", kCGScrollEventUnitPixel, 0, 0, false, 0, true},
+  };
+  auto key = [&](CGKeyCode code) {
+    for (const bool down : {true, false}) {
+      CGEventRef event = CGEventCreateKeyboardEvent(source, code, down);
+      CGEventSetFlags(event, 0);
+      CGEventPost(kCGHIDEventTap, event);
+      CFRelease(event);
+    }
   };
   auto post = [&](CGPoint at, CGScrollEventUnit unit, int amount, int phase) {
     CGEventRef event = CGEventCreateScrollWheelEvent2(source, unit, 1, amount, 0, 0);
@@ -1828,16 +1840,32 @@ auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int {
     const CGPoint at = CGPointMake(CGRectGetMidX(frame) + 150, CGRectGetMidY(frame) + 100);
     for (const auto &v : variants) {
       long y[3] = {};
+      // The furthest the page reported past where it settled, each way
+      // (Safari reports its rubber band in scrollY; Chrome does not).
+      long past[2] = {};
       y[0] = read_page(pid).y;
       for (int direction = 0; direction < 2; ++direction) {
         const int amount = direction == 0 ? -v.amount : v.amount;
+        if (v.keys) key(direction == 0 ? kVK_End : kVK_Home);
         if (v.phased) post(at, v.unit, 0, kCGScrollPhaseBegan);
-        for (int i = 0; i < v.events; ++i) post(at, v.unit, amount, v.phased ? kCGScrollPhaseChanged : 0);
+        for (int i = 0; i < v.events; ++i) {
+          post(at, v.unit, amount, v.phased ? kCGScrollPhaseChanged : 0);
+          if (v.spacing_ms > 0) usleep(static_cast<useconds_t>(v.spacing_ms) * 1000);
+        }
         if (v.phased) post(at, v.unit, 0, kCGScrollPhaseEnded);
-        pump(1.5);
+        long low = LONG_MAX;
+        long high = LONG_MIN;
+        for (int sample = 0; sample < 50; ++sample) {
+          pump(0.03);
+          const long now = read_page(pid).y;
+          low = std::min(low, now);
+          high = std::max(high, now);
+        }
         y[direction + 1] = read_page(pid).y;
+        past[direction] = direction == 0 ? high - y[1] : y[2] - low;
       }
-      std::printf("  %-16s start=%ld down=%ld up=%ld\n", v.name, y[0], y[1], y[2]);
+      std::printf("  %-20s start=%ld down=%ld (past %ld) up=%ld (past %ld)\n", v.name, y[0], y[1], past[0], y[2],
+                  past[1]);
       std::fflush(stdout);
     }
   }

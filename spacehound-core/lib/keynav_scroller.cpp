@@ -43,17 +43,15 @@ constexpr auto target_lifetime = std::chrono::seconds{2};
 constexpr int max_ancestor_depth = 40;
 constexpr std::size_t max_search_nodes = 600;
 constexpr int max_search_depth = 14;
-// gg/G without a settable scroll bar: a burst of scroll events, encoded by
-// target (measured in docs/keyboard-navigation-spikes.md, "Phase 2"):
-// - web content (and unknown windows): one phased gesture. Firefox caps an
-//   unphased burst at ~2,400 px; Chrome and Safari take either.
-// - native scroll areas: unphased pixel events. A phased burst rubber-bands
-//   past the end, and a jump sent during the bounce is mostly absorbed.
-// Never large line deltas: past ~1,000 lines they overflow and invert.
-constexpr int jump_phased_events = 20;
-constexpr int jump_phased_pixels = 5000;
-constexpr int jump_wheel_events = 40;
-constexpr int jump_wheel_pixels = 1000;
+// gg/G without a settable scroll bar: unphased pixel events, one per timer
+// tick (measured in docs/keyboard-navigation-spikes.md, "Encoding a gg/G
+// burst"). Unphased events stop at the end like a mouse wheel; a phased
+// gesture rubber-bands far past it. Firefox takes at most ~1,190 px from each
+// event and drops most of a burst posted at once, so the events are spaced;
+// Safari, Chrome, and AppKit take each one whole. A later scroll cancels the
+// rest. Never large line deltas: past ~1,000 lines they overflow and invert.
+constexpr int jump_events = 60;
+constexpr int jump_pixels = 5000;
 
 const auto vertical_scroll_bar_attribute = cf::string_view{kAXVerticalScrollBarAttribute};
 const auto value_attribute = cf::string_view{kAXValueAttribute};
@@ -256,6 +254,9 @@ struct scroller::state final {
   std::uint64_t posted_at_home = 0;
   std::uint32_t applied_at_home = 0;
   clock::time_point last_tick{};
+  // A gg/G in progress: events still to post, and each one's delta.
+  int jump_left = 0;
+  std::int32_t jump_delta = 0;
 
   ~state() {
     if (timer != nullptr) {
@@ -392,6 +393,7 @@ struct scroller::state final {
   // `home` is where to put the pointer back once scrolling stops, when `at`
   // takes it away from there.
   void aim(const aim_point &at, std::optional<CGPoint> home) {
+    jump_left = 0;  // a new scroll ends a jump
     if (has_point && !at.same_as(point) && animator.active()) {
       animator.cancel();
       for (const auto &frame : animator.tick(0.0)) {
@@ -454,17 +456,21 @@ struct scroller::state final {
     const auto now = clock::now();
     const double dt = std::min(std::chrono::duration<double>(now - last_tick).count(), 0.05);
     last_tick = now;
+    if (jump_left > 0) {
+      --jump_left;
+      post_wheel(point, jump_delta);
+    }
     for (const auto &frame : animator.tick(dt)) {
       post(point, frame);
     }
-    if (!animator.active()) {
+    if (!animator.active() && jump_left == 0) {
       timer_running = false;
       dispatch_suspend(timer);
       return_pointer();
     }
   }
 
-  void jump_burst(const aim_point &at, std::optional<CGPoint> home, scroll_kind kind, bool native) {
+  void jump_burst(const aim_point &at, std::optional<CGPoint> home, scroll_kind kind) {
     if (animator.active()) {
       animator.cancel();
       for (const auto &frame : animator.tick(0.0)) {
@@ -476,31 +482,20 @@ struct scroller::state final {
     if (home && !pointer_home) {
       set_home(*home);
     }
-    burst(at, kind, native);
-    if (!animator.active()) {
-      return_pointer();
-    }
+    jump_delta = kind == scroll_kind::jump_top ? jump_pixels : -jump_pixels;
+    jump_left = jump_events - 1;
+    post_wheel(at, jump_delta);
+    start_timer();
   }
 
-  void burst(const aim_point &at, scroll_kind kind, bool native) {
-    const std::int32_t sign = kind == scroll_kind::jump_top ? 1 : -1;
-    if (!native) {
-      post(at, {.phase = scroll_phase::began});
-      for (int i = 0; i < jump_phased_events; ++i) {
-        post(at, {.dy = sign * jump_phased_pixels, .phase = scroll_phase::changed});
-      }
-      post(at, {.phase = scroll_phase::ended});
+  // One unphased pixel event, as a mouse wheel sends.
+  void post_wheel(const aim_point &at, std::int32_t dy) {
+    CGEventRef event = CGEventCreateScrollWheelEvent2(source, kCGScrollEventUnitPixel, 1, dy, 0, 0);
+    if (event == nullptr) {
       return;
     }
-    for (int i = 0; i < jump_wheel_events; ++i) {
-      CGEventRef event =
-          CGEventCreateScrollWheelEvent2(source, kCGScrollEventUnitPixel, 1, sign * jump_wheel_pixels, 0, 0);
-      if (event == nullptr) {
-        return;
-      }
-      send(at, event);
-      CFRelease(event);
-    }
+    send(at, event);
+    CFRelease(event);
   }
 };
 
@@ -612,9 +607,9 @@ void scroller::scroll(action act, int step, bool smooth) {
     }
     if (request->kind != scroll_kind::step) {
       run_on(self->scroll_queue, self,
-             [at, home, kind = request->kind, native = resolved->native](state_ptr &target) {
+             [at, home, kind = request->kind](state_ptr &target) {
                if (!target->stopped) {
-                 target->jump_burst(at, home, kind, native);
+                 target->jump_burst(at, home, kind);
                }
              });
       return;

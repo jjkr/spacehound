@@ -822,17 +822,25 @@ unnoticed until the pointer kept jumping to the middle of the screen in use
 
 `gg`/`G`: when the scroll area's `AXVerticalScrollBar` has a settable
 `AXValue` (Safari, TextEdit, Finder), set it to 0 or 1, which is exact and
-instant. Otherwise post a burst whose encoding depends on the target
-([measurements](keyboard-navigation-spikes.md#phase-2-scrolling)):
+instant. Otherwise post up to 60 unphased 5,000 px events, one per tick of
+the 120 Hz scroll timer (about half a second), for every kind of target
+([measurements](keyboard-navigation-spikes.md#encoding-a-ggg-burst)):
 
-- **Web content and unknown windows** (Chrome and Firefox pages, Electron,
-  terminals): one phased gesture of 20 × 5,000 px. Firefox caps an unphased
-  burst at ~2,400 px.
-- **Native scroll areas** without a settable bar: 40 unphased 1,000 px
-  events. A phased burst rubber-bands past the end, and a `gg` sent during
-  the bounce is mostly absorbed.
+- Unphased events stop at the end the way a mouse wheel does. A phased
+  gesture reaches the end too, but rubber-bands far past it, in proportion to
+  how far past it the gesture goes. In native scroll areas a `gg` sent during
+  that bounce is mostly absorbed.
+- Firefox takes at most ~1,190 px from each unphased event and drops most of
+  a burst posted all at once (~2,400 px in all), so the events are spaced a
+  tick apart. That reaches ~70,000 px in Firefox; Safari, Chrome, and AppKit
+  take each event whole.
+- Any later scroll cancels the events still to come.
 - Never large line deltas: past ~1,000 lines per event they overflow and
   scroll the wrong way in every browser.
+
+*Changed after Phase 5:* web content and unknown windows used one phased
+gesture of 20 × 5,000 px, and native scroll areas 40 unphased 1,000 px events
+posted at once. The phased gesture overshot visibly in browsers.
 
 ### 7.3 Animation
 
