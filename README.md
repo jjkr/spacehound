@@ -55,7 +55,7 @@ access is granted. If you skip the prompt, the menu bar shows a ⚠️ badge and
 - **Wrap-around navigation** — optionally loop from the last Space back to the
   first (and the same for displays).
 - **Keyboard Navigation** — Vim-style keys in every app: scroll with `j`/`k`,
-  and press `f` to click links, buttons, menus, and menu bar items by typing
+  and press `o` to click links, buttons, menus, and menu bar items by typing
   their labels. See [Keyboard Navigation](#keyboard-navigation).
 
 ## The menu bar
@@ -67,7 +67,7 @@ menu:
 - **Grant Accessibility Access…** — shown only when access hasn't been granted yet.
 - **Keyboard Navigation** — checked while it's on. Choosing it turns Keyboard
   Navigation on or off in your settings.
-- **Insert mode in *app*: press Esc to leave** — shown while an app is in
+- **Insert mode in *app*: press ⌥] to leave** — shown while an app is in
   Keyboard Navigation's insert mode (`i`). A small dot in the lower right of
   the Space number shows it too.
 - **Settings…** (⌘,) — open the Settings window.
@@ -153,15 +153,19 @@ while [Keyboard Navigation](#keyboard-navigation) is on.
 
 | Action | Default shortcut |
 | --- | --- |
-| Show Link Hints | ⌥F |
-| Show Link Hints (New Tab) | ⌥⇧F |
+| Show Link Hints | ⌥O |
+| Show Link Hints (New Tab) | ⌥⇧O |
 | Scroll Down (Any App) | ⌥J (hold to keep scrolling) |
 | Scroll Up (Any App) | ⌥K |
-| Leave Text Field | Off (suggested: ⌥⎋) |
+| Leave Insert Mode or Text Field | ⌥] |
 
-**Leave Text Field** moves focus out of a text field to the page or list
-around it, so the keys below work again. If you turn on Option as Meta in a
-terminal, ⌥F there means forward-word; pick another hotkey for link hints.
+**Leave Insert Mode or Text Field** ends insert mode, and moves focus out of a
+text field (such as a search box on a web page) to the page or list around
+it, so the keys below work again. It does whichever applies, or both.
+
+If you turn on Option as Meta in a terminal, SpaceHound's ⌥ hotkeys still win
+over the shell's own ⌥ bindings there; change them under Settings › Hotkeys
+if one gets in your way.
 
 ## Keyboard Navigation
 
@@ -174,9 +178,9 @@ installs; if you're updating, turn it on from the menu bar or in Settings.
 | `h` / `l` | Scroll left / right |
 | `d` / `u` | Scroll down / up half a page |
 | `gg` / `G` | Scroll to the top / bottom |
-| `f` | Show link hints, then type a label to click it |
-| `F` | Show link hints; the link opens in a new tab |
-| `i` | Insert mode: send every key to the app until `Esc`. A dot shows in the lower right of the menu bar's Space number meanwhile |
+| `o` | Show link hints, then type a label to click it |
+| `O` | Show link hints; the link opens in a new tab |
+| `i` | Insert mode: send every key to the app, `Esc` included, until ⌥]. A dot shows in the lower right of the menu bar's Space number meanwhile |
 
 The keys are the characters your keyboard layout types, so they follow
 Dvorak, Colemak, and other layouts. You can change them in Settings.
@@ -190,9 +194,9 @@ labels stay up, and `Return` chooses the highlighted item.
 **When keys go to the app instead:**
 
 - While you type in a text field, search field, or editor, keys go to the app
-  as usual. Leave the field with **Leave Text Field**, or click elsewhere.
+  as usual. Leave the field with ⌥], or click elsewhere.
 - Keys with ⌘, ⌃, or ⌥ are never used, so app shortcuts keep working.
-- In insert mode (`i`), until you press `Esc` or switch apps.
+- In insert mode (`i`), until you press ⌥] or switch apps.
 - When an app doesn't say what has focus, keys go to it in case you're typing.
 - In apps that have their own keys: terminals, code editors such as VS Code
   and JetBrains IDEs, Vim and Emacs, remote desktops and virtual machines, and
@@ -246,7 +250,7 @@ without losing its binding.
 | **Hint characters** | The keys link hint labels are made from, easiest to reach first. At least two different keys, no capital letters or spaces. | `sadfjklewcmpgh` |
 | **Scroll distance** | How far `j` and `k` move, in points (10–400). | 60 |
 | **Smooth scrolling** | Animate each step instead of jumping. | On |
-| **Open new tabs in the background** | With `F`, stay on the current page while the link opens in a new tab. | On |
+| **Open new tabs in the background** | With `O`, stay on the current page while the link opens in a new tab. | On |
 | **Put the pointer back after a click** | Return the pointer to where it was after a hint clicks something. | On |
 
 **Keyboard Navigation Keys** lists every action with its keys. A key can be one
@@ -278,7 +282,7 @@ first.
 | **Send crash reports** | Send a report to Sentry when SpaceHound crashes. See [Crash reporting](#crash-reporting). | Off |
 | **Switch workspaces on the focused display** | Change the Space on the display with the focused window (the cursor is not moved). When off, the Space changes on the display under the cursor. | On |
 | **Move cursor to the target display** | Jump the cursor to the destination display when switching displays. When off, the cursor stays where it is. | On |
-| **Use navigation keys when focus is unknown** | When an app doesn't report what has focus, use `j`, `k`, and `f` there anyway instead of letting keys through. | Off |
+| **Use navigation keys when focus is unknown** | When an app doesn't report what has focus, use `j`, `k`, and `o` there anyway instead of letting keys through. | Off |
 | **Turn on accessibility in Chrome and Electron apps** | Let Keyboard Navigation find links and text fields in those apps, at the cost of a little memory in them. | On |
 
 Changes take effect when you press **OK** (which also closes the window) or

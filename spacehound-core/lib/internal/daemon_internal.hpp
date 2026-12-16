@@ -28,7 +28,7 @@ inline constexpr std::int64_t synthetic_event_marker = keynav::detail::synthetic
 // Hotkeys handled inside the runtime rather than by a control request.
 enum class local_action {
   none,
-  keynav_exit_text_field,
+  keynav_leave_insert,
   keynav_scroll_down,
   keynav_scroll_up,
   keynav_hints,

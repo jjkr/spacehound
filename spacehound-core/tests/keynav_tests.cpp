@@ -92,7 +92,9 @@ TEST(keynav_tests, default_keymap_has_every_action) {
   EXPECT_EQ(keys.lookup(U"g").kind, keynav::match_kind::prefix);
   EXPECT_EQ(keys.lookup(U"gg").act, action::scroll_to_top);
   EXPECT_EQ(keys.lookup(U"G").act, action::scroll_to_bottom);
-  EXPECT_EQ(keys.lookup(U"F").act, action::link_hints_new_tab);
+  EXPECT_EQ(keys.lookup(U"o").act, action::link_hints);
+  EXPECT_EQ(keys.lookup(U"O").act, action::link_hints_new_tab);
+  EXPECT_EQ(keys.lookup(U"f").kind, keynav::match_kind::none);
   EXPECT_EQ(keys.lookup(U"x").kind, keynav::match_kind::none);
   EXPECT_EQ(keys.lookup(U"gx").kind, keynav::match_kind::none);
   EXPECT_TRUE(keys.starts_binding(U'g'));
@@ -281,7 +283,7 @@ TEST_F(engine_test, text_input_passes_bound_keys) {
 TEST_F(engine_test, passthrough_rule_passes_bound_keys) {
   auto focus = page();
   focus.rule = keynav::rule_result{.mode = keynav::app_mode::passthrough, .matched = true};
-  const auto result = key(down(U'f'), focus);
+  const auto result = key(down(U'o'), focus);
   EXPECT_FALSE(result.swallow);
   EXPECT_EQ(result.effective, mode::passthrough);
 }
@@ -321,7 +323,7 @@ TEST_F(engine_test, menu_mode_maps_directions_and_hints) {
   EXPECT_TRUE(release.swallow);
   EXPECT_EQ(release.effective, mode::menu);
 
-  EXPECT_EQ(press(U'f', focus).command, action::link_hints);
+  EXPECT_EQ(press(U'o', focus).command, action::link_hints);
   EXPECT_EQ(keynav::menu_arrow_key_code(action::link_hints), 0);
   EXPECT_EQ(press(U'l', focus).command, action::scroll_right);
 }
@@ -387,7 +389,7 @@ TEST_F(engine_test, modifier_chord_cancels_pending) {
   EXPECT_TRUE(engine.pending().empty());
 }
 
-TEST_F(engine_test, explicit_insert_until_escape) {
+TEST_F(engine_test, explicit_insert_until_left) {
   const auto enter = press(U'i', page());
   EXPECT_TRUE(enter.swallow);
   EXPECT_EQ(enter.command, action::enter_insert_mode);
@@ -398,12 +400,14 @@ TEST_F(engine_test, explicit_insert_until_escape) {
   EXPECT_EQ(typed.effective, mode::insert_explicit);
   (void)key(up(U'j'), page());
 
-  EXPECT_TRUE(engine.needs_focus(escape_down(), keys));
-  const auto leave = key(escape_down(), page());
-  EXPECT_TRUE(leave.swallow);
-  EXPECT_FALSE(engine.explicit_insert_pid().has_value());
-  EXPECT_TRUE(key(keynav::key_event{.down = false, .key_code = keynav::escape_key_code}, page()).swallow);
+  // Esc goes to the app and insert mode stays.
+  EXPECT_FALSE(engine.needs_focus(escape_down(), keys));
+  EXPECT_FALSE(key(escape_down(), page()).swallow);
+  EXPECT_EQ(engine.explicit_insert_pid(), 42);
 
+  // The keynav_leave_insert hotkey ends it.
+  engine.leave_insert();
+  EXPECT_FALSE(engine.explicit_insert_pid().has_value());
   EXPECT_TRUE(key(down(U'j'), page()).swallow);
 }
 
@@ -427,9 +431,9 @@ TEST_F(engine_test, lost_key_up_does_not_stick) {
 }
 
 TEST_F(engine_test, key_up_after_focus_moves_to_text_is_still_swallowed) {
-  (void)key(down(U'f'), page());
+  (void)key(down(U'o'), page());
   // Hint mode would move focus to a text field; the f key-up must not leak.
-  EXPECT_TRUE(key(up(U'f'), text_field()).swallow);
+  EXPECT_TRUE(key(up(U'o'), text_field()).swallow);
 }
 
 TEST_F(engine_test, reset_clears_state) {

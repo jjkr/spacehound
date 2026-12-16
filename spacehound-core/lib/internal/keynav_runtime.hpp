@@ -132,8 +132,9 @@ class controller final {
   // Another app came forward (main thread): insert mode ends.
   void app_switched(pid_t pid);
 
-  // The keynav_exit_text_field hotkey. Any thread.
-  void exit_text_field();
+  // The keynav_leave_insert hotkey (input thread): ends insert mode if it's
+  // on, and moves focus out of a text field if one has it. Either or both.
+  void leave_insert_and_text_field();
 
   // The keynav_scroll_down/up hotkeys (input thread). They scroll in every
   // mode, including passthrough apps such as terminals; holding one scrolls

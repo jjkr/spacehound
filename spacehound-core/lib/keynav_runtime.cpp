@@ -745,7 +745,12 @@ void exit_text_field_job(void *raw) {
 
 }  // namespace
 
-void controller::exit_text_field() {
+void controller::leave_insert_and_text_field() {
+  if (engine_.explicit_insert_pid()) {
+    engine_.leave_insert();
+    os_log_info(diagnostics::keyboard_navigation_log(), "Insert mode left by hotkey");
+  }
+  publish_insert(0);
   reader_.async(exit_text_field_job, new ax::ui_element(ax::ui_element::create_system_wide()));
 }
 

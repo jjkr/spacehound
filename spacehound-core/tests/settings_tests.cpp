@@ -217,18 +217,27 @@ TEST(settings_tests, keyboard_navigation_is_off_unless_enabled) {
   EXPECT_EQ(loaded->keyboard_navigation.hint_characters, "asdf");
 }
 
-TEST(settings_tests, retired_keynav_toggle_hotkey_is_dropped) {
+TEST(settings_tests, retired_keynav_hotkeys_are_dropped) {
   const auto temp_dir = make_temp_dir();
   const auto path = temp_dir / "settings.json";
   write_file(path, R"json({
         "version": "1.0",
         "workspaceWrap": false,
         "displayWrap": true,
-        "hotkeys": { "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true } }
+        "hotkeys": {
+          "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true },
+          "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false }
+        }
       })json");
   const auto loaded = settings::load(path);
   ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
   EXPECT_FALSE(loaded->hotkeys.contains("keynav_toggle"));
+  EXPECT_FALSE(loaded->hotkeys.contains("keynav_exit_text_field"));
+  // Its replacement gets its default.
+  ASSERT_TRUE(loaded->hotkeys.at("keynav_leave_insert").has_value());
+  EXPECT_EQ(loaded->hotkeys.at("keynav_leave_insert")->key, "]");
+  EXPECT_EQ(loaded->hotkeys.at("keynav_leave_insert")->modifiers, std::vector<std::string>{"option"});
+  EXPECT_TRUE(loaded->hotkeys.at("keynav_leave_insert")->enabled);
 }
 
 TEST(settings_tests, hint_characters_validation_is_public) {

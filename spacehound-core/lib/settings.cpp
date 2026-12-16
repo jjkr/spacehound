@@ -66,11 +66,11 @@ constexpr known_hotkey_default known_hotkey_defaults[] = {
     {"window_focus_prev", "Tab", {"option", "shift"}, true},
     {"mission_control_toggle", "w", {"option"}, true},
     {"expose_toggle", "e", {"option"}, true},
-    {"keynav_exit_text_field", "escape", {"option"}, false},
+    {"keynav_leave_insert", "]", {"option"}, true},
     {"keynav_scroll_down", "j", {"option"}, true},
     {"keynav_scroll_up", "k", {"option"}, true},
-    {"keynav_hints", "f", {"option"}, true},
-    {"keynav_hints_new_tab", "f", {"option", "shift"}, true},
+    {"keynav_hints", "o", {"option"}, true},
+    {"keynav_hints_new_tab", "o", {"option", "shift"}, true},
 };
 
 auto make_error(error_code code, const std::filesystem::path &path, std::string message)
@@ -264,8 +264,8 @@ auto parse_hotkeys(const json &root, const std::filesystem::path &path)
   result.reserve(it->size() + std::size(known_hotkey_defaults));
 
   for (const auto &[action_id, value] : it->items()) {
-    // Retired before release; dropped so it doesn't show up as inert.
-    if (action_id == "keynav_toggle") {
+    // Retired before release; dropped so they don't show up as inert.
+    if (action_id == "keynav_toggle" || action_id == "keynav_exit_text_field") {
       continue;
     }
     const auto parsed = parse_hotkey(value);

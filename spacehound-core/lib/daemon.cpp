@@ -569,8 +569,8 @@ auto compile_action(
     return result;
   }
 
-  if (action_id == "keynav_exit_text_field") {
-    result.local = detail::local_action::keynav_exit_text_field;
+  if (action_id == "keynav_leave_insert") {
+    result.local = detail::local_action::keynav_leave_insert;
     return result;
   }
 
@@ -813,8 +813,8 @@ auto initialize_runtime(
                 case detail::local_action::keynav_hints_new_tab:
                   context->keyboard_navigation.start_hints(true, *keyboard_navigation);
                   break;
-                case detail::local_action::keynav_exit_text_field:
-                  context->keyboard_navigation.exit_text_field();
+                case detail::local_action::keynav_leave_insert:
+                  context->keyboard_navigation.leave_insert_and_text_field();
                   break;
                 case detail::local_action::keynav_scroll_down:
                   context->keyboard_navigation.hotkey_scroll(

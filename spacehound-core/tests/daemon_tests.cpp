@@ -233,8 +233,8 @@ TEST(daemon_tests, runtime_reports_not_running_before_start) {
 
 TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enabled) {
   settings::document document;
-  document.hotkeys["keynav_exit_text_field"] = settings::hotkey_setting{
-      .key = "escape",
+  document.hotkeys["keynav_leave_insert"] = settings::hotkey_setting{
+      .key = "]",
       .modifiers = {"option"},
       .enabled = true,
   };
@@ -257,11 +257,11 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
   document.keyboard_navigation.enabled = true;
   const auto enabled = detail::compile_runtime_config(document);
   ASSERT_EQ(enabled.active_hotkeys.size(), 3U);
-  EXPECT_EQ(enabled.active_hotkeys[0].action_id, "keynav_exit_text_field");
-  EXPECT_EQ(enabled.active_hotkeys[0].local, detail::local_action::keynav_exit_text_field);
-  EXPECT_EQ(enabled.active_hotkeys[0].key_code, kVK_Escape);
-  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_hints_new_tab);
-  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_F);
+  EXPECT_EQ(enabled.active_hotkeys[0].local, detail::local_action::keynav_hints_new_tab);
+  EXPECT_EQ(enabled.active_hotkeys[0].key_code, kVK_ANSI_F);
+  EXPECT_EQ(enabled.active_hotkeys[1].action_id, "keynav_leave_insert");
+  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_leave_insert);
+  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_RightBracket);
   EXPECT_EQ(enabled.active_hotkeys[2].local, detail::local_action::keynav_scroll_down);
   EXPECT_EQ(enabled.active_hotkeys[2].key_code, kVK_ANSI_J);
   EXPECT_TRUE(enabled.keyboard_navigation.enabled);

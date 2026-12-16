@@ -58,7 +58,7 @@ constexpr known_hotkey_metadata known_hotkeys[] = {
     {"window_focus_prev", "Window Focus", "Focus Previous Window"},
     {"mission_control_toggle", "System", "Toggle Mission Control"},
     {"expose_toggle", "System", "Toggle App Expose"},
-    {"keynav_exit_text_field", "Keyboard Navigation", "Leave Text Field"},
+    {"keynav_leave_insert", "Keyboard Navigation", "Leave Insert Mode or Text Field"},
     {"keynav_scroll_down", "Keyboard Navigation", "Scroll Down (Any App)"},
     {"keynav_scroll_up", "Keyboard Navigation", "Scroll Up (Any App)"},
     {"keynav_hints", "Keyboard Navigation", "Show Link Hints"},
@@ -517,7 +517,9 @@ auto write_root(NSDictionary<NSString *, id> *root, NSURL *settingsURL, NSError 
   root[@"workspaceTargetsFocusedDisplay"] = @(document.workspaceTargetsFocusedDisplay);
   root[@"moveCursorToTargetDisplay"] = @(document.moveCursorToTargetDisplay);
   [root removeObjectForKey:@"telemetryEnabled"];
-  [hotkeys removeObjectForKey:@"keynav_toggle"];  // retired before release
+  // Retired before release.
+  [hotkeys removeObjectForKey:@"keynav_toggle"];
+  [hotkeys removeObjectForKey:@"keynav_exit_text_field"];
   root[@"hotkeys"] = hotkeys;
   if (document.keyboardNavigation != nil) {
     root[@"keyboardNavigation"] = keynav_json(document.keyboardNavigation, root[@"keyboardNavigation"]);
@@ -542,6 +544,26 @@ auto write_root(NSDictionary<NSString *, id> *root, NSURL *settingsURL, NSError 
   object[@"enabled"] = @(enabled);
   root[@"keyboardNavigation"] = object;
   return write_root(root, settingsURL, error);
+}
+
++ (nullable NSString *)displayStringForHotkey:(SHHotkeyItem *)item {
+  if (item == nil || !item.enabled || item.key.length == 0) {
+    return nil;
+  }
+  NSMutableString *result = [NSMutableString string];
+  NSArray<NSString *> *modifiers = normalized_modifiers(item.modifiersText ?: @"", NULL) ?: @[];
+  // The usual macOS order: Control, Option, Shift, Command.
+  for (NSString *name in @[ @"ctrl", @"option", @"shift", @"cmd" ]) {
+    if ([modifiers containsObject:name]) {
+      [result appendString:@{@"ctrl" : @"⌃", @"option" : @"⌥", @"shift" : @"⇧", @"cmd" : @"⌘"}[name]];
+    }
+  }
+  NSDictionary<NSString *, NSString *> *glyphs = @{
+    @"tab" : @"⇥", @"space" : @"Space", @"return" : @"↩", @"enter" : @"↩", @"escape" : @"⎋", @"esc" : @"⎋",
+    @"delete" : @"⌫", @"backspace" : @"⌫", @"left" : @"←", @"right" : @"→", @"up" : @"↑", @"down" : @"↓",
+  };
+  [result appendString:glyphs[item.key.lowercaseString] ?: item.key.uppercaseString];
+  return result;
 }
 
 + (NSArray<SHKeyNavAppRule *> *)builtinKeyNavRules {

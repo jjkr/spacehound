@@ -145,7 +145,7 @@ auto small_label(NSString *text) -> NSTextField * {
   NSArray<NSView *> *mainRows = @[
     [factory toggleRowForSwitch:self.enabledSwitch
                           title:@"Enable Keyboard Navigation"
-                       subtitle:@"Scroll with j and k, and press f to click with link hints, in any app. "
+                       subtitle:@"Scroll with j and k, and press o to click with link hints, in any app. "
                                 @"Keys go to the app as usual while you type in a text field."],
     [self rowWithTitle:@"Hint characters"
               subtitle:nil
@@ -177,7 +177,7 @@ auto small_label(NSString *text) -> NSTextField * {
   NSView *mainHeader =
       [factory groupHeaderTitle:@"Keyboard Navigation"
                        subtitle:@"Vim-style keys for every app. Hotkeys that show link hints, scroll, or "
-                                @"leave a text field from any app are under Hotkeys."];
+                                @"leave insert mode or a text field are under Hotkeys."];
   NSView *keysHeader =
       [factory groupHeaderTitle:@"Keyboard Navigation Keys"
                        subtitle:@"Typed with no modifier keys. A key can be one or two characters, such as gg; "

@@ -86,6 +86,9 @@ typedef NS_ENUM(NSInteger, SHKeyNavRuleMode) {
 // (the menu bar's Keyboard Navigation item).
 + (BOOL)setKeyboardNavigationEnabled:(BOOL)enabled error:(NSError **)error;
 
+// How a hotkey is shown in menus (⌥]); nil when it's off or unset.
++ (nullable NSString *)displayStringForHotkey:(nullable SHHotkeyItem *)item;
+
 // The built-in app rules, browser URL rules folded into one row each.
 + (NSArray<SHKeyNavAppRule *> *)builtinKeyNavRules;
 + (NSInteger)minimumScrollStep;

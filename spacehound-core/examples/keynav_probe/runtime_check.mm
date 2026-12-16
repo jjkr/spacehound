@@ -226,11 +226,11 @@ auto write_settings(const std::string &path, const std::string &app_rules) -> bo
   for (const char *id : disabled) {
     file << "    \"" << id << "\": null,\n";
   }
-  file << "    \"keynav_exit_text_field\": {\"key\": \"escape\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
+  file << "    \"keynav_leave_insert\": {\"key\": \"]\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_scroll_down\": {\"key\": \"j\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_scroll_up\": {\"key\": \"k\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
-          "    \"keynav_hints\": {\"key\": \"f\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
-          "    \"keynav_hints_new_tab\": {\"key\": \"f\", \"modifiers\": [\"option\", \"shift\"], \"enabled\": true}\n"
+          "    \"keynav_hints\": {\"key\": \"o\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
+          "    \"keynav_hints_new_tab\": {\"key\": \"o\", \"modifiers\": [\"option\", \"shift\"], \"enabled\": true}\n"
           "  },\n"
           "  \"keyboardNavigation\": {\"enabled\": true, \"appRules\": ["
        << app_rules << "]}\n}\n";
@@ -386,7 +386,7 @@ auto key_code_for(char character) -> CGKeyCode {
 
 // Presses `code` and waits for the hints to show; returns how long that took
 // (ms), or -1 if nothing showed.
-auto show_hints(CGKeyCode code = kVK_ANSI_F, CGEventFlags flags = 0, char16_t typed = 0) -> double {
+auto show_hints(CGKeyCode code = kVK_ANSI_O, CGEventFlags flags = 0, char16_t typed = 0) -> double {
   const int before = hint_counts_now().shows + hint_counts_now().messages;
   const auto start = std::chrono::steady_clock::now();
   post_modifiers(flags, true);
@@ -852,7 +852,7 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
   focus(field);
   AXUIElementSetAttributeValue(field, kAXValueAttribute, CFSTR(""));
   expect("field: j types (passes)", press(kVK_ANSI_J), true);
-  expect("field: f types (passes)", press(kVK_ANSI_F), true);
+  expect("field: o types (passes)", press(kVK_ANSI_O), true);
   pump(0.1);
   std::printf("       field now holds %ld characters\n", value_length(field));
 
@@ -860,14 +860,16 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
   expect("table: i enters insert (swallowed)", press(kVK_ANSI_I), false);
   expect_insert_report("insert: reported for the fixture", fixture_pid);
   expect("insert: j passes", press(kVK_ANSI_J), true);
-  expect("insert: esc leaves insert (swallowed)", press(kVK_Escape), false);
+  expect("insert: esc passes", press(kVK_Escape), true);
+  expect_insert_report("insert: esc keeps insert mode", fixture_pid);
+  expect_hotkey("insert: option-] leaves insert (hotkey)", press(kVK_ANSI_RightBracket, kCGEventFlagMaskAlternate));
   expect_insert_report("insert: end reported", 0);
   expect("normal again: j (swallowed)", press(kVK_ANSI_J), false);
   expect("normal: esc (passes)", press(kVK_Escape), true);
 
 
   focus(field);
-  expect_hotkey("field: option-esc leaves the field (hotkey)", press(kVK_Escape, kCGEventFlagMaskAlternate));
+  expect_hotkey("field: option-] leaves the field (hotkey)", press(kVK_ANSI_RightBracket, kCGEventFlagMaskAlternate));
   pump(0.4);
   const auto now_focused = focused_identifier(app);
   const bool left = now_focused == "kn-table";
@@ -1092,8 +1094,8 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
       const std::string fresh_label = button ? label_for(copy_frame(button)) : "";
       press(kVK_Escape);
       const auto before = hint_counts_now();
-      post(kVK_ANSI_F, true, 0, 0);
-      post(kVK_ANSI_F, false, 0, 0);
+      post(kVK_ANSI_O, true, 0, 0);
+      post(kVK_ANSI_O, false, 0, 0);
       for (const char character : fresh_label) {
         post(key_code_for(character), true, 0, 0);
         post(key_code_for(character), false, 0, 0);
@@ -1134,8 +1136,8 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
 
     // From a text field (insert mode), the hotkey.
     focus(field);
-    const double hotkey_ms = show_hints(kVK_ANSI_F, kCGEventFlagMaskAlternate);
-    check("hints: option-f shows labels from a text field", hotkey_ms >= 0, "");
+    const double hotkey_ms = show_hints(kVK_ANSI_O, kCGEventFlagMaskAlternate);
+    check("hints: option-o shows labels from a text field", hotkey_ms >= 0, "");
     expect("hints: esc cancels", press(kVK_Escape), false);
 
     if (row) CFRelease(row);
@@ -1234,8 +1236,8 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
 
     open_actions();
     shows = hint_counts_now().shows;
-    expect("menu mode: f (swallowed)", press(kVK_ANSI_F), false);
-    check("menu mode: f hints the menu", wait_for_shows(shows, 1.0) && hint_counts_now().labels == 3, labels());
+    expect("menu mode: o (swallowed)", press(kVK_ANSI_O), false);
+    check("menu mode: o hints the menu", wait_for_shows(shows, 1.0) && hint_counts_now().labels == 3, labels());
     {
       const std::lock_guard lock{g_hints.mutex};
       bool clean = true;
@@ -1257,7 +1259,7 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
 
     open_actions();
     shows = hint_counts_now().shows;
-    press(kVK_ANSI_F);
+    press(kVK_ANSI_O);
     wait_for_shows(shows, 1.0);
     hides = hint_counts_now().hides;
     expect("menu hints: esc passes", press(kVK_Escape), true);
@@ -1309,8 +1311,8 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
     check("context menu: open", menu_open(), "");
     expect("context menu: j (swallowed: down)", press(kVK_ANSI_J), false);
     shows = hint_counts_now().shows;
-    press(kVK_ANSI_F);
-    check("context menu: f hints its items", wait_for_shows(shows, 1.0) && hint_counts_now().labels >= 3, labels());
+    press(kVK_ANSI_O);
+    check("context menu: o hints its items", wait_for_shows(shows, 1.0) && hint_counts_now().labels >= 3, labels());
     press(kVK_Escape);
     close_menus();
     pump(0.2);
@@ -1607,7 +1609,7 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
       continue;
     }
     // Out of the address bar, if the page did not take focus.
-    press(kVK_Escape, kCGEventFlagMaskAlternate);
+    press(kVK_ANSI_RightBracket, kCGEventFlagMaskAlternate);
     pump(0.5);
     auto at = [&] { return read_page(pid); };
     auto state = at();
@@ -1719,7 +1721,7 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
     pump(0.5);
     check("hints: an input's label focuses it", page_focus(pid) == "kn-input", "F=" + page_focus(pid));
     if (input) CFRelease(input);
-    press(kVK_Escape, kCGEventFlagMaskAlternate);  // leave the field
+    press(kVK_ANSI_RightBracket, kCGEventFlagMaskAlternate);  // leave the field
     pump(0.4);
 
     AXUIElementRef link = find_dom(pid, @"kn-link");
@@ -1734,7 +1736,7 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
     settle();
 
     const long tabs_before = count_tabs(pid);
-    show_hints(kVK_ANSI_F, kCGEventFlagMaskShift, u'F');
+    show_hints(kVK_ANSI_O, kCGEventFlagMaskShift, u'O');
     type_label(label_for(link_frame));
     pump(1.5);
     const long tabs_after = count_tabs(pid);

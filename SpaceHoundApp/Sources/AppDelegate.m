@@ -31,6 +31,8 @@
 // The app in Keyboard Navigation's insert mode, 0 for none.
 @property(nonatomic, assign) pid_t insertModePid;
 @property(nonatomic, strong) NSMenuItem *insertModeItem;
+// The keynav_leave_insert hotkey as shown in menus (⌥]); nil when it's off.
+@property(nonatomic, copy, nullable) NSString *leaveInsertShortcut;
 @property(nonatomic, strong) NSView *insertModeBadge;
 @property(nonatomic, strong) SHRuntimeHost *runtimeHost;
 @property(nonatomic, strong) SHSettingsWindowController *settingsWindowController;
@@ -380,6 +382,12 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   SHSettingsDocument *document = [SHSettingsStore loadDocument:&error];
   if (document != nil) {
     self.keyboardNavigationEnabled = document.keyboardNavigation.enabled;
+    self.leaveInsertShortcut = nil;
+    for (SHHotkeyItem *item in document.hotkeys) {
+      if ([item.actionID isEqualToString:@"keynav_leave_insert"]) {
+        self.leaveInsertShortcut = [SHSettingsStore displayStringForHotkey:item];
+      }
+    }
   }
   [self refreshKeyboardNavigationItem];
 }
@@ -420,9 +428,11 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   self.insertModeItem.hidden = !active;
   if (active) {
     NSString *name = [NSRunningApplication runningApplicationWithProcessIdentifier:self.insertModePid].localizedName;
-    self.insertModeItem.title =
-        name.length > 0 ? [NSString stringWithFormat:@"Insert mode in %@: press Esc to leave", name]
-                        : @"Insert mode: press Esc to leave";
+    NSString *title = name.length > 0 ? [NSString stringWithFormat:@"Insert mode in %@", name] : @"Insert mode";
+    if (self.leaveInsertShortcut != nil) {
+      title = [title stringByAppendingFormat:@": press %@ to leave", self.leaveInsertShortcut];
+    }
+    self.insertModeItem.title = title;
   }
   [self applySecureInputBadge];
 }

@@ -261,8 +261,8 @@ class engine final {
 
   [[nodiscard]] auto pending() const -> std::u32string_view { return pending_; }
   [[nodiscard]] auto explicit_insert_pid() const -> std::optional<pid_t> { return insert_pid_; }
-  // Another app came forward: insert mode ends even if the user comes back
-  // before typing.
+  // Ends insert mode: the keynav_leave_insert hotkey, or another app came
+  // forward (insert mode ends even if the user comes back before typing).
   void leave_insert() { insert_pid_.reset(); }
 
  private:

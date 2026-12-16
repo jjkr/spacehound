@@ -204,7 +204,7 @@ the document invalid.
 | `hintCharacters` | string | `"sadfjklewcmpgh"` | At least two unique, printable, non-space characters, no uppercase ASCII |
 | `scrollStep` | number | `60` | Points per `j`/`k` step; clamped to 10–400 |
 | `smoothScroll` | boolean | `true` | |
-| `newTabInBackground` | boolean | `true` | `F` opens links with ⌘-click (`true`) or ⌘⇧-click (`false`) |
+| `newTabInBackground` | boolean | `true` | `O` opens links with ⌘-click (`true`) or ⌘⇧-click (`false`) |
 | `restoreCursorAfterClick` | boolean | `true` | |
 | `uncertainFocus` | string | `"passthrough"` | `"passthrough"` or `"normal"`: what keys do when the focused element cannot be read |
 | `enableChromiumAccessibility` | boolean | `true` | Sets `AXManualAccessibility` on Chromium and Electron apps |
@@ -337,10 +337,11 @@ These are the stable v1 action ids.
 
 ### Keyboard navigation
 
-- `keynav_exit_text_field`: leave the focused text field so normal-mode keys work again
+- `keynav_leave_insert`: leave insert mode, and move focus out of the focused text field, so
+  normal-mode keys work again (either or both)
 - `keynav_scroll_down`, `keynav_scroll_up`: scroll in any app, including terminals and other
   passthrough apps and while typing in a text field; hold to scroll continuously
-- `keynav_hints`, `keynav_hints_new_tab`: show link hints in any app and mode (as `f` and `F`
+- `keynav_hints`, `keynav_hints_new_tab`: show link hints in any app and mode (as `o` and `O`
   do in normal mode)
 
 ## Default Values
@@ -383,7 +384,7 @@ The canonical default document is:
     "window_focus_prev": { "key": "Tab", "modifiers": ["option", "shift"], "enabled": true },
     "mission_control_toggle": { "key": "w", "modifiers": ["option"], "enabled": true },
     "expose_toggle": { "key": "e", "modifiers": ["option"], "enabled": true },
-    "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false },
+    "keynav_leave_insert": { "key": "]", "modifiers": ["option"], "enabled": true },
     "keynav_scroll_down": { "key": "j", "modifiers": ["option"], "enabled": true },
     "keynav_scroll_up": { "key": "k", "modifiers": ["option"], "enabled": true },
     "keynav_hints": { "key": "f", "modifiers": ["option"], "enabled": true },

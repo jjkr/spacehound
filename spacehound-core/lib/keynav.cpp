@@ -158,8 +158,8 @@ auto keymap::defaults() -> keymap {
       {action::scroll_half_page_up, U"u"},
       {action::scroll_to_top, U"gg"},
       {action::scroll_to_bottom, U"G"},
-      {action::link_hints, U"f"},
-      {action::link_hints_new_tab, U"F"},
+      {action::link_hints, U"o"},
+      {action::link_hints_new_tab, U"O"},
       {action::enter_insert_mode, U"i"},
   }};
   return build(bindings);
@@ -473,8 +473,7 @@ auto engine::needs_focus(const key_event &event, const keymap &keys) const -> bo
   if (event.autorepeat) {
     return false;
   }
-  return !pending_.empty() || (event.character != 0 && keys.starts_binding(event.character)) ||
-         (insert_pid_.has_value() && event.key_code == escape_key_code);
+  return !pending_.empty() || (event.character != 0 && keys.starts_binding(event.character));
 }
 
 auto engine::on_key(const key_event &event,
@@ -533,12 +532,9 @@ auto engine::decide_down(const key_event &event,
     pending_.clear();
     return decision{.effective = mode::passthrough};
   }
+  // Every key reaches the app, Esc included; the keynav_leave_insert
+  // hotkey (or another app coming forward) ends insert mode.
   if (insert_pid_.has_value()) {
-    if (event.key_code == escape_key_code) {
-      insert_pid_.reset();
-      held_[event.key_code] = std::nullopt;
-      return decision{.swallow = true, .effective = mode::normal};
-    }
     return decision{.effective = mode::insert_explicit};
   }
   switch (focus.kind) {

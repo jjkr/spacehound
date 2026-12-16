@@ -15,10 +15,10 @@ and that work in every macOS app, not just a browser.
 
 1. **Scrolling** with `j`/`k` (and `h`/`l`, `d`/`u`, `gg`/`G`) in whatever
    scrollable area the frontmost app is showing.
-2. **Link hints**: press `f`, a short label appears on every actionable
+2. **Link hints**: press `o`, a short label appears on every actionable
    element in the focused window, the app's menu bar, open menus, and menu bar
    extras. Type a label to activate that element: links open, text fields take
-   focus, buttons press, menus open. `F` opens a link in a new tab.
+   focus, buttons press, menus open. `O` opens a link in a new tab.
 3. **Stay out of the way while typing.** When focus is in a text input, keys
    pass straight through (automatic insert mode). Where typing can't be detected
    reliably (terminals, code editors, VMs), bare keys are never intercepted by
@@ -44,7 +44,7 @@ and that work in every macOS app, not just a browser.
 | Question | Decision |
 | --- | --- |
 | Activation model | **Always on, with exclusions**, like Vimium: bound bare keys work whenever focus is not a text input. A global hotkey toggles the feature off and on. |
-| Terminals and editors | **Passthrough plus modifier hotkeys.** A built-in list of terminals and IDEs never has its bare keys intercepted. `⌥F` (hints) and `⌥J`/`⌥K` (scroll) still work there. |
+| Terminals and editors | **Passthrough plus modifier hotkeys.** A built-in list of terminals and IDEs never has its bare keys intercepted. `⌥O` (hints) and `⌥J`/`⌥K` (scroll) still work there. |
 | Browsers | **SpaceHound handles browsers too**, through the accessibility tree. It is a replacement for the Vimium extension, not a companion to it. |
 | Hint scope | Focused window **+** the app's menu bar and any open menus **+** menu bar extras (status items). Other apps' windows and the Dock are out of scope for v1. |
 
@@ -60,18 +60,18 @@ key being processed:
 | Mode | When | What bare keys do |
 | --- | --- | --- |
 | **Off** | Feature disabled in Settings or from the menu bar | Nothing; everything passes through |
-| **Passthrough** | Focused app matches a passthrough app rule (terminals, IDEs, VMs, games, …) | Pass through. Modifier hotkeys (`⌥F`, `⌥J`, …) still work |
+| **Passthrough** | Focused app matches a passthrough app rule (terminals, IDEs, VMs, games, …) | Pass through. Modifier hotkeys (`⌥O`, `⌥J`, …) still work |
 | **Normal** | Focus is not a text input | Bound keys are handled and swallowed. **Unbound keys pass through** |
 | **Insert (auto)** | Focus is a text input (field, text view, combo box, search field, web input, `contenteditable`) | Pass through |
-| **Insert (explicit)** | User pressed `i` in Normal mode | Pass through until `Esc` or until the user switches apps |
-| **Menu** | A menu is open (menu bar menu, context menu, popup button menu, status item menu) | `j`/`k` → ↓/↑, `h`/`l` → ←/→, `f` → hints on menu items. Everything else, including `Esc` and `Return`, passes through |
-| **Hint** | After `f`/`F`/`⌥F` until a hint is chosen or cancelled | **All** keys are captured (see §2.3) |
+| **Insert (explicit)** | User pressed `i` in Normal mode | Pass through, `Esc` included, until the `keynav_leave_insert` hotkey (⌥]) or until the user switches apps |
+| **Menu** | A menu is open (menu bar menu, context menu, popup button menu, status item menu) | `j`/`k` → ↓/↑, `h`/`l` → ←/→, `o` → hints on menu items. Everything else, including `Esc` and `Return`, passes through |
+| **Hint** | After `o`/`O`/`⌥O` until a hint is chosen or cancelled | **All** keys are captured (see §2.3) |
 | **Pending** | After a prefix key such as `g` | Waits for the next key to complete `gg`. Any other key cancels and is itself processed normally |
 
 Rules that apply in every mode:
 
 - Keys with ⌘, ⌃, or ⌥ held are never treated as vim bindings, so ⌘C, ⌃A,
-  and similar shortcuts always reach the app. (Shift is allowed: `F`, `G`.)
+  and similar shortcuts always reach the app. (Shift is allowed: `O`, `G`.)
 - SpaceHound's existing modifier hotkeys (Space and display switching,
   Mission Control, …) are checked **first**, exactly as today, in every mode.
 - When SpaceHound cannot tell what has focus (AX error, timeout, an app with
@@ -96,8 +96,8 @@ keyboard layout, not a physical key position, so Dvorak and Colemak users get
 | `h` / `l`  | Scroll left / right by one step                                                    | 2     |
 | `d` / `u`  | Scroll down / up by half the visible height                                        | 2     |
 | `gg` / `G` | Scroll to top / bottom                                                             | 2     |
-| `f`        | Link hints: activate (click / focus / open)                                        | 3     |
-| `F`        | Link hints: open link in new tab (see §2.4)                                        | 3     |
+| `o`        | Link hints: activate (click / focus / open)                                        | 3     |
+| `O`        | Link hints: open link in new tab (see §2.4)                                        | 3     |
 | `i`        | Enter explicit insert mode for the current app                                     | 1     |
 | `?`        | Show a help overlay listing the active bindings                                    | 6     |
 
@@ -107,7 +107,7 @@ Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
 
 ### 2.3 Hint mode behavior
 
-1. `f` (or `⌥F` from anywhere) collects targets and shows a yellow label at the
+1. `o` (or `⌥O` from anywhere) collects targets and shows a yellow label at the
    top-left corner of each one. Labels use the hint characters (default
    `sadfjklewcmpgh`, Vimium's home-row set). They are prefix-free and
    near-equal in length, assigned in reading order (top-to-bottom,
@@ -120,9 +120,9 @@ Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
    still switches apps). A SpaceHound modifier hotkey cancels hint mode and
    then runs. Other keys that start no label are swallowed and ignored.
 4. Keys typed **while targets are still being collected** are buffered and
-   applied once the labels appear. Typing `f` `s` `a` quickly works even on a
+   applied once the labels appear. Typing `o` `s` `a` quickly works even on a
    slow page.
-5. Hints are case-insensitive. After `F`, the same labels are used.
+5. Hints are case-insensitive. After `O`, the same labels are used.
 6. If no targets are found, a brief "No hints" indicator shows and the mode
    exits.
 7. **On a menu**, labels and menu navigation work together. Menu labels never
@@ -134,19 +134,19 @@ Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
 
 ### 2.4 What activating a hint does
 
-| Element | `f` | `F` |
+| Element | `o` | `O` |
 | --- | --- | --- |
 | Link (`AXLink`) | Press it, which opens in place. In web content only when the link advertises `AXPress` (Safari, Firefox); otherwise click it (Chrome, whose `AXPress` reports success and does nothing) | **⌘-click**, which opens in a new background tab in every major browser. `newTabInBackground: false` uses ⌘⇧-click (foreground tab) |
-| Text field / text area / search field / combo box / web input / contenteditable | **Focus it**, which puts the app in auto-insert mode so you can start typing | Same as `f` |
-| Button, checkbox, radio button, tab, disclosure triangle | Press | Same as `f` |
-| Pop-up button, menu button | Press, which opens its menu, then **automatically re-enters hint mode on that menu** | Same as `f` |
-| Menu bar item | Open its menu, then re-enter hint mode on that menu | Same as `f` |
-| Menu item | Choose it. If it has a submenu, open the submenu and re-enter hint mode | Same as `f` |
-| Menu bar extra (status item) | Open it, then re-enter hint mode if it shows a menu | Same as `f` |
-| Table/outline row, list item, collection cell | Select it (`AXSelected`), falling back to a click | Same as `f` |
-| Anything else actionable | `AXPress`, falling back to a synthetic click | Same as `f` |
+| Text field / text area / search field / combo box / web input / contenteditable | **Focus it**, which puts the app in auto-insert mode so you can start typing | Same as `o` |
+| Button, checkbox, radio button, tab, disclosure triangle | Press | Same as `o` |
+| Pop-up button, menu button | Press, which opens its menu, then **automatically re-enters hint mode on that menu** | Same as `o` |
+| Menu bar item | Open its menu, then re-enter hint mode on that menu | Same as `o` |
+| Menu item | Choose it. If it has a submenu, open the submenu and re-enter hint mode | Same as `o` |
+| Menu bar extra (status item) | Open it, then re-enter hint mode if it shows a menu | Same as `o` |
+| Table/outline row, list item, collection cell | Select it (`AXSelected`), falling back to a click | Same as `o` |
+| Anything else actionable | `AXPress`, falling back to a synthetic click | Same as `o` |
 
-Because ⌘-click on a link means "new tab" everywhere it matters, `F` does not
+Because ⌘-click on a link means "new tab" everywhere it matters, `O` does not
 need a browser list: in non-browser apps, links usually open in the default
 browser either way.
 
@@ -186,7 +186,7 @@ their own single-key shortcuts.
 | `match` | Bundle id or `prefix*` |
 | `urlPattern` | Optional; glob over the page URL in browsers (`https://mail.google.com/*`) |
 | `mode` | `enabled` or `passthrough` |
-| `passKeys` | Optional string of keys that pass through even in Normal mode (`"jk"` lets the app's own j/k work while `f` still hints) |
+| `passKeys` | Optional string of keys that pass through even in Normal mode (`"jk"` lets the app's own j/k work while `o` still hints) |
 
 **Built-in rules** ship in code, not in the user's file, so new built-ins
 reach existing users. A user rule for the same `match`/`urlPattern` overrides
@@ -217,11 +217,11 @@ Xcode is deliberately **not** on the list: its source editor is a real
 | Gmail compose, GitHub comment box, contenteditable | Auto-insert (web inputs and editable regions report an editable role or ancestor) |
 | Google Docs/Sheets, Figma (canvas apps) | Risky: the focused element may look non-text. Ship built-in URL rules (`docs.google.com/*` → passthrough), and users add more. Vimium has the same problem |
 | Slack/Discord (Electron) | After SpaceHound enables Electron's accessibility tree (§6.5), the composer is detected as editable → auto-insert. The **exit text field** hotkey moves focus out so `j`/`k` can scroll the channel |
-| Terminal, iTerm2, Ghostty | Passthrough. `⌥F` hints tabs/toolbar/menus; `⌥J`/`⌥K` scroll the scrollback |
+| Terminal, iTerm2, Ghostty | Passthrough. `⌥O` hints tabs/toolbar/menus; `⌥J`/`⌥K` scroll the scrollback |
 | VS Code with Vim extension | Passthrough. Its own vim mode is untouched |
 | Spotlight, Raycast, Alfred | Their panel's search field is focused (detected through the *system-wide* focused element, not just the frontmost app) → auto-insert |
 | Save/Open panel (out-of-process) | Same as above: system-wide focus finds the file name field |
-| A menu is open | Menu mode: `j`/`k` move the highlight, `f` hints the items, `Esc` closes natively |
+| A menu is open | Menu mode: `j`/`k` move the highlight, `o` hints the items, `Esc` closes natively |
 | Clicked into a field and typed immediately | The focus notification may lag the first key by a few ms. The tap does a bounded synchronous check (§6.2), and if that fails the key passes through, so typing is never eaten |
 | Games, full-screen video players | Usually no AX focus → uncertain → pass through. Users can add passthrough rules |
 | Non-Latin input source (Japanese, Russian) | Bindings match on the character produced, so with a non-Latin layout bare letters won't match and keys pass. A setting maps bindings through the last ASCII-capable layout instead (Phase 6) |
@@ -235,20 +235,32 @@ Passthrough and Insert.
 
 | Action id | Name | Default |
 | --- | --- | --- |
-| `keynav_hints` | Show Link Hints | ⌥F |
-| `keynav_hints_new_tab` | Show Link Hints (New Tab) | ⌥⇧F |
+| `keynav_hints` | Show Link Hints | ⌥O |
+| `keynav_hints_new_tab` | Show Link Hints (New Tab) | ⌥⇧O |
 | `keynav_scroll_down` | Scroll Down | ⌥J |
 | `keynav_scroll_up` | Scroll Up | ⌥K |
-| `keynav_exit_text_field` | Leave Text Field | unbound (suggest ⌥⎋) |
+| `keynav_leave_insert` | Leave Insert Mode or Text Field | ⌥] |
 
-`keynav_exit_text_field` moves focus from the text input to its window's
-primary scroll area or web area, so Normal-mode keys work again. It is the
-OS-wide stand-in for Vimium's "Esc blurs the input". A plain `Esc` cannot do
-this job because it already means *cancel* in most text fields.
+`keynav_leave_insert` does either or both: it ends explicit insert mode, and
+if a text input has focus it moves focus to the window's primary scroll area
+or web area, so Normal-mode keys work again. It is the OS-wide stand-in for
+Vimium's "Esc blurs the input". A plain `Esc` cannot do this job because it
+already means *cancel* in most text fields, so `Esc` always reaches the app,
+in insert mode too.
 
-Caveat: with "Use Option as Meta" enabled in a terminal, ⌥F is readline's
-`forward-word`. Users with that setup should rebind it. Terminal.app, iTerm2,
-and Ghostty all ship with that option off.
+*Changed after Phase 5:* this was `keynav_exit_text_field` (Leave Text Field,
+unbound by default, suggested ⌥⎋), and `Esc` ended insert mode. Both are
+replaced by `keynav_leave_insert` on ⌥], on by default. The old id was never
+released: the parser drops it and the app removes it on save, so a file that
+saved it gets the new default.
+
+Caveat: with "Use Option as Meta" enabled in a terminal, the ⌥ hotkeys take
+the key before the shell sees it. Terminal.app, iTerm2, and Ghostty all ship
+with that option off.
+
+*Changed after Phase 5:* the hint key is `o` (and `O`, ⌥O, ⌥⇧O) rather than
+Vimium's `f`. Later sections keep `f` where they record what was built at the
+time. Saved settings keep whatever keys they hold; only new files get `o`.
 
 ### 2.9 Mode indicator
 
@@ -259,10 +271,11 @@ There is no mode HUD (decided after Phase 4).
 - **Explicit insert** (`i`): a 4 pt dot in the lower right of the menu bar
   item, in the menu bar's text colour. It is a subview of the status button,
   so it never moves the Space number or changes the item's width. The menu
-  gains a line "Insert mode in *app*: press Esc to leave", and the tooltip
+  gains a line "Insert mode in *app*: press ⌥] to leave" (the configured
+  `keynav_leave_insert` shortcut, or no hint when it's off), and the tooltip
   says the same. The runtime reports the app through
   `daemon::observer::keyboard_navigation_insert_changed` (0 when it ends).
-  Insert mode ends on `Esc`, on another app coming forward (at once, not on
+  Insert mode ends on ⌥], on another app coming forward (at once, not on
   the next key, so the dot never outlives it), and on a settings change.
 - **Automatic insert** (a text field has focus) and **passthrough apps** show
   nothing: the first changes with every click, and the second would always be
@@ -316,7 +329,7 @@ default when absent, and older builds ignore unknown top-level fields, so
 | `hintCharacters`              | `sadfjklewcmpgh`                                    | ≥2 unique lowercase characters. Validated                                                                                 |
 | `scrollStep`                  | `60`                                                | Points per `j`/`k` step. 10–400                                                                                           |
 | `smoothScroll`                | `true`                                              |                                                                                                                           |
-| `newTabInBackground`          | `true`                                              | `F` uses ⌘-click (`true`) or ⌘⇧-click (`false`)                                                                           |
+| `newTabInBackground`          | `true`                                              | `O` uses ⌘-click (`true`) or ⌘⇧-click (`false`)                                                                           |
 | `restoreCursorAfterClick`     | `true`                                              |                                                                                                                           |
 | `uncertainFocus`              | `"passthrough"`                                     | or `"normal"`                                                                                                             |
 | `enableChromiumAccessibility` | `true`                                              | Sets `AXManualAccessibility` on Chromium/Electron apps (§6.5)                                                             |
@@ -892,8 +905,9 @@ Status:
   - The engine keeps the swallowed-key set itself (`held_`), with the action
     each key ran, so a key-up can end a held scroll.
   - The keynav hotkeys only exist while `keyboardNavigation.enabled` is true,
-    so ⌥J and ⌥F still type ∆ and ƒ for everyone else.
-  - `keynav_exit_text_field` focuses the page's `AXWebArea`, or else the
+    so ⌥J and the hint hotkey (then ⌥F, now ⌥O) still type their
+    characters for everyone else.
+  - `keynav_exit_text_field` (now `keynav_leave_insert`, §2.8) focuses the page's `AXWebArea`, or else the
     window's largest table, outline, list, browser, or collection.
 - **Deferred:**
   - **AX thread with `AXObserver`s** (to Phase 2, where scrolling needs a
@@ -916,7 +930,7 @@ Status:
 | Focus tracker | Observers, system-wide focus, classifier (pure), snapshot publishing, stale/bounded-sync path |
 | App rules | Built-in table, user rules, prefix and URL glob matching (pure, tested) |
 | Engine | `keynav::engine` state machine (modes, pending prefixes, `i`/`Esc`, passKeys); keymap with prefix trie; collision validation |
-| Hotkeys | `keynav_exit_text_field` (`keynav_toggle` was later removed, §2.9) |
+| Hotkeys | `keynav_exit_text_field` (later `keynav_leave_insert`, §2.8; `keynav_toggle` was later removed, §2.9) |
 | Logging | New `keyboard-navigation` category in `SHLogging` and `internal/logging.hpp`. **Never log typed characters, element titles, labels, or URLs**: only modes, counts, timings, and error codes |
 
 Deliverable: modes switch correctly (verified by tests and debug logging), and
@@ -1212,14 +1226,12 @@ app. Track it before and after changes.
 
 1. **Default state.** *Decided:* off for existing settings files, on for new
    installs, with no prompt (§2.10).
-2. **Leaving a text field.** Recommended: a hotkey (`keynav_exit_text_field`,
-   suggested ⌥⎋, unbound by default), with plain `Esc` left to the app. Would
-   you rather have Vimium's behavior, where `Esc` in a text field also leaves
-   it (consumed or passed through)?
-3. **Default hint and scroll hotkeys.** ⌥F / ⌥⇧F / ⌥J / ⌥K fit
-   SpaceHound's ⌥ convention, but ⌥F collides with `forward-word` for
-   terminal users who enable Option-as-Meta. Keep these, or pick something
-   else?
+2. **Leaving a text field.** *Decided:* one hotkey, `keynav_leave_insert` on
+   ⌥], leaves insert mode and the text field; plain `Esc` always goes to the
+   app (§2.8).
+3. **Default hint and scroll hotkeys.** *Decided:* ⌥O / ⌥⇧O / ⌥J / ⌥K,
+   with `o`/`O` as the bare hint keys (§2.2). ⌥F was dropped along with `f`;
+   it also collided with `forward-word` for Option-as-Meta terminal users.
 4. **Should `f` include the Dock** (via its `AXList` of `AXDockItem`s) in
    v1, or wait for Phase 6 window hints?
 5. **Settings window**: *Decided:* a section on the current single page.
