@@ -207,7 +207,7 @@ the document invalid.
 | `newTabInBackground` | boolean | `true` | `O` opens links with ⌘-click (`true`) or ⌘⇧-click (`false`) |
 | `restoreCursorAfterClick` | boolean | `true` | |
 | `uncertainFocus` | string | `"passthrough"` | `"passthrough"` or `"normal"`: what keys do when the focused element cannot be read |
-| `enableChromiumAccessibility` | boolean | `true` | Sets `AXManualAccessibility` on Chromium and Electron apps |
+| `enableChromiumAccessibility` | boolean | `true` | Sets `AXManualAccessibility` on Chromium and Electron apps, and `AXEnhancedUserInterface` on Chromium browsers that refuse it (Chrome) until SpaceHound stops or this is turned off |
 | `bindings` | object | as above | Action id to a list of key sequences. A sequence is one or two printable characters, as typed in the current keyboard layout (`"G"` means Shift-G). An empty list unbinds the action. Missing actions keep their defaults; unknown ids are preserved and ignored. A sequence that repeats another or is a prefix of another (`g` with `gg`) is ignored at runtime |
 | `appRules` | array | `[]` | User rules, checked before the built-in ones (terminals, editors, remote desktops). See below |
 

@@ -51,9 +51,13 @@ inline const auto enabled_attribute = cf::string_view{kAXEnabledAttribute};
 inline const auto url_attribute = cf::string_view{kAXURLAttribute};
 // Set by Chromium and Firefox on inputs and contenteditable regions.
 inline const auto editable_ancestor_attribute = cf::string_view{CFSTR("AXEditableAncestor")};
-// Turns on the accessibility tree of Chromium-based and Electron apps.
+// Turns on the accessibility tree of Electron apps.
 inline const auto manual_accessibility_attribute =
     cf::string_view{CFSTR("AXManualAccessibility")};
+// What screen readers set. Chrome refuses AXManualAccessibility but builds
+// its tree ~2 s after this, and drops it again when it is cleared.
+inline const auto enhanced_user_interface_attribute =
+    cf::string_view{CFSTR("AXEnhancedUserInterface")};
 inline const auto menu_bar_role = cf::string_view{kAXMenuBarRole};
 inline const auto raise_action = cf::string_view{kAXRaiseAction};
 

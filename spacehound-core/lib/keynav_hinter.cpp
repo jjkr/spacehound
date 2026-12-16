@@ -3,12 +3,14 @@
 
 #include "internal/keynav_hinter.hpp"
 
+#include <libproc.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -18,6 +20,7 @@
 
 #include <spacehound/cf.hpp>
 #include <spacehound/keynav_hints.hpp>
+#include <spacehound/ns.hpp>
 
 #include "internal/control_internal.hpp"
 #include "internal/keynav_ax.hpp"
@@ -552,7 +555,14 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
   (void)state.system_wide.view().set_messaging_timeout(0.0F);
   auto app = copy_element(state.system_wide.view(), focused_application_attribute);
   pid_t pid = 0;
-  if (!app || app.view().get_pid(pid) != kAXErrorSuccess || pid == getpid()) {
+  if (!app || app.view().get_pid(pid) != kAXErrorSuccess) {
+    // A Chromium browser without its tree yet isn't AX's focused
+    // application either; the workspace still knows what is in front.
+    const auto front = ns::workspace::shared().frontmost_application_pid();
+    app = front ? ax::ui_element::create_application(*front) : ax::ui_element{};
+    pid = front.value_or(0);
+  }
+  if (!app || pid == 0 || pid == getpid()) {
     return result;
   }
   result.pid = pid;
@@ -622,17 +632,76 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
   return result;
 }
 
+namespace {
+
+struct accessibility_requests final {
+  std::mutex mutex;
+  // Apps asked, and when AXManualAccessibility was accepted (pid reuse is
+  // rare and harmless).
+  std::unordered_map<pid_t, std::optional<clock::time_point>> asked;
+  // Chromium browsers given AXEnhancedUserInterface instead.
+  std::vector<pid_t> enhanced;
+};
+
+auto requests() -> accessibility_requests & {
+  static auto *value = new accessibility_requests;  // never destroyed: used at exit
+  return *value;
+}
+
+// The .app around a process's executable, or empty.
+auto bundle_path(pid_t pid) -> std::filesystem::path {
+  std::array<char, PROC_PIDPATHINFO_MAXSIZE> buffer{};
+  const int length = proc_pidpath(pid, buffer.data(), static_cast<std::uint32_t>(buffer.size()));
+  if (length <= 0) {
+    return {};
+  }
+  const std::string_view path{buffer.data(), static_cast<std::size_t>(length)};
+  const auto at = path.rfind(".app/Contents/MacOS/");
+  return at == std::string_view::npos ? std::filesystem::path{} : std::filesystem::path{path.substr(0, at + 4)};
+}
+
+// Chromium ships "<Name> Helper (Renderer).app": inside its framework's
+// Helpers (Chrome, Edge, Brave, ...) or beside it (Electron).
+auto is_chromium(pid_t pid) -> bool {
+  const auto bundle = bundle_path(pid);
+  if (bundle.empty()) {
+    return false;
+  }
+  auto has_renderer = [](const std::filesystem::path &folder) {
+    std::error_code error;
+    for (std::filesystem::directory_iterator it{folder, error}, end; !error && it != end; it.increment(error)) {
+      if (it->path().filename().string().ends_with(" Helper (Renderer).app")) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto frameworks = bundle / "Contents" / "Frameworks";
+  if (has_renderer(frameworks)) {
+    return true;
+  }
+  std::error_code error;
+  for (std::filesystem::directory_iterator it{frameworks, error}, end; !error && it != end; it.increment(error)) {
+    if (it->path().extension() == ".framework" && has_renderer(it->path() / "Versions" / "Current" / "Helpers")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
 auto enable_manual_accessibility(pid_t pid) -> std::optional<clock::time_point> {
-  static std::mutex mutex;
-  static std::unordered_map<pid_t, std::optional<clock::time_point>> asked;  // pid reuse is rare and harmless
+  auto &shared = requests();
   {
-    const std::lock_guard lock{mutex};
-    if (const auto found = asked.find(pid); found != asked.end()) {
+    const std::lock_guard lock{shared.mutex};
+    if (const auto found = shared.asked.find(pid); found != shared.asked.end()) {
       return found->second;
     }
   }
   auto app = ax::ui_element::create_application(pid);
   std::optional<clock::time_point> accepted;
+  bool enhanced = false;
   if (app) {
     (void)app.view().set_messaging_timeout(element_timeout_seconds);
     const AXError error =
@@ -642,9 +711,46 @@ auto enable_manual_accessibility(pid_t pid) -> std::optional<clock::time_point> 
     }
     os_log_debug(diagnostics::keyboard_navigation_log(),
                  "AXManualAccessibility (pid=%{public}d error=%{public}d)", pid, static_cast<int>(error));
+    if (error != kAXErrorSuccess && is_chromium(pid)) {
+      // Chrome refuses the Electron switch. It answers this one with an
+      // error too (kAXErrorNotImplemented) but builds its tree anyway, in
+      // ~2 s: too long for a collection to wait, so nothing is returned.
+      const AXError result =
+          app.view().set_attribute_value(ax::enhanced_user_interface_attribute, cf::type_view{kCFBooleanTrue});
+      enhanced = true;
+      os_log_info(diagnostics::keyboard_navigation_log(),
+                  "AXEnhancedUserInterface on for a Chromium browser (pid=%{public}d error=%{public}d)", pid,
+                  static_cast<int>(result));
+    }
   }
-  const std::lock_guard lock{mutex};
-  return asked.try_emplace(pid, accepted).first->second;
+  const std::lock_guard lock{shared.mutex};
+  if (enhanced) {
+    shared.enhanced.push_back(pid);
+  }
+  return shared.asked.try_emplace(pid, accepted).first->second;
+}
+
+void release_enhanced_accessibility() {
+  auto &shared = requests();
+  std::vector<pid_t> pids;
+  {
+    const std::lock_guard lock{shared.mutex};
+    pids.swap(shared.enhanced);
+    for (const pid_t pid : pids) {
+      shared.asked.erase(pid);  // asked again if it comes back
+    }
+  }
+  for (const pid_t pid : pids) {
+    auto app = ax::ui_element::create_application(pid);
+    if (!app) {
+      continue;
+    }
+    (void)app.view().set_messaging_timeout(element_timeout_seconds);
+    const AXError result =
+        app.view().set_attribute_value(ax::enhanced_user_interface_attribute, cf::type_view{kCFBooleanFalse});
+    os_log_info(diagnostics::keyboard_navigation_log(),
+                "AXEnhancedUserInterface off (pid=%{public}d error=%{public}d)", pid, static_cast<int>(result));
+  }
 }
 
 auto activation_name(activation value) -> const char * {

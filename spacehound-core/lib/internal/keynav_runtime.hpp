@@ -119,6 +119,10 @@ class focus_reader final {
 class controller final {
  public:
   controller();
+  // Clears AXEnhancedUserInterface from the Chromium browsers it was set on.
+  ~controller();
+  controller(const controller &) = delete;
+  auto operator=(const controller &) -> controller & = delete;
 
   // Returns true when the event must be swallowed. `settings` is the current
   // compiled settings; a change of object resets transient state.

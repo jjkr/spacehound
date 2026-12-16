@@ -2010,13 +2010,17 @@ auto keynav_electron_check(const std::string &settings_path, const std::string &
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
   [NSApp finishLaunching];
-  NSArray<NSRunningApplication *> *apps =
-      [NSRunningApplication runningApplicationsWithBundleIdentifier:@(bundle.c_str())];
-  if (apps.count == 0) {
+  // A process id instead of a bundle id picks one of several instances
+  // (a Chrome on a throwaway profile beside the everyday one).
+  const bool by_pid = !bundle.empty() && bundle.find_first_not_of("0123456789") == std::string::npos;
+  NSRunningApplication *target =
+      by_pid ? [NSRunningApplication runningApplicationWithProcessIdentifier:std::stoi(bundle)]
+             : [NSRunningApplication runningApplicationsWithBundleIdentifier:@(bundle.c_str())].firstObject;
+  if (target == nil) {
     std::printf("%s is not running\n", bundle.c_str());
     return 1;
   }
-  const pid_t pid = apps.firstObject.processIdentifier;
+  const pid_t pid = target.processIdentifier;
   AXUIElementRef app = AXUIElementCreateApplication(pid);
   auto focus_role = [&]() -> std::string {
     CFTypeRef focused = nullptr;
@@ -2042,10 +2046,15 @@ auto keynav_electron_check(const std::string &settings_path, const std::string &
   std::system("/usr/bin/open -b com.apple.TextEdit");
   pump(1.0);
   std::printf("  in the background: focus %s\n", focus_role().c_str());
-  std::system(("/usr/bin/open -b " + bundle).c_str());
+  if (by_pid) {
+    [target activateWithOptions:NSApplicationActivateAllWindows];
+  } else {
+    std::system(("/usr/bin/open -b " + bundle).c_str());
+  }
   std::string role;
   int waited = 0;
-  for (; waited < 2000; waited += 50) {
+  // Chrome builds its tree ~2-3 s after AXEnhancedUserInterface.
+  for (; waited < 5000; waited += 50) {
     pump(0.05);
     role = focus_role();
     if (role.rfind("none", 0) != 0) {
@@ -2232,3 +2241,114 @@ auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int {
   return 0;
 }
 
+
+// How a Chromium browser's accessibility tree gets switched on: the focus
+// read SpaceHound does on every key, before and after `how` (walk: the hint
+// collector's kind of tree walk; enhanced: AXEnhancedUserInterface; manual:
+// AXManualAccessibility).
+auto keynav_chrome_ax_check(pid_t pid, const std::string &how) -> int {
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+  pump(1.0);
+  AXUIElementRef system = AXUIElementCreateSystemWide();
+  auto report = [&](const char *when) {
+    CFTypeRef focused = nullptr;
+    const AXError error = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute, &focused);
+    std::string role = "-";
+    if (focused != nullptr) {
+      CFTypeRef value = nullptr;
+      if (AXUIElementCopyAttributeValue(static_cast<AXUIElementRef>(focused), kAXRoleAttribute, &value) ==
+              kAXErrorSuccess &&
+          value != nullptr) {
+        role = [(__bridge NSString *)value UTF8String];
+        CFRelease(value);
+      }
+      CFRelease(focused);
+    }
+    CFTypeRef focused_app = nullptr;
+    const AXError app_error = AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute, &focused_app);
+    pid_t app_pid = 0;
+    if (focused_app != nullptr) {
+      AXUIElementGetPid(static_cast<AXUIElementRef>(focused_app), &app_pid);
+      CFRelease(focused_app);
+    }
+    std::printf("  %-18s system-wide focus error=%d role=%s  focused app error=%d pid=%d  frontmost pid=%d\n", when,
+                static_cast<int>(error), role.c_str(), static_cast<int>(app_error), app_pid,
+                NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier);
+    std::fflush(stdout);
+  };
+  report("before");
+  if (how == "walk") {
+    CFTypeRef window = nullptr;
+    AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window);
+    std::vector<AXUIElementRef> queue;
+    if (window != nullptr) queue.push_back(static_cast<AXUIElementRef>(window));
+    std::size_t visited = 0;
+    for (std::size_t index = 0; index < queue.size() && index < 600; ++index, ++visited) {
+      CFTypeRef children = nullptr;
+      if (AXUIElementCopyAttributeValue(queue[index], kAXChildrenAttribute, &children) == kAXErrorSuccess &&
+          children != nullptr) {
+        for (CFIndex child = 0; child < CFArrayGetCount(static_cast<CFArrayRef>(children)); ++child) {
+          queue.push_back(static_cast<AXUIElementRef>(
+              CFRetain(CFArrayGetValueAtIndex(static_cast<CFArrayRef>(children), child))));
+        }
+        CFRelease(children);
+      }
+    }
+    for (auto element : queue) CFRelease(element);
+    std::printf("  walked %zu nodes\n", visited);
+  } else if (how == "collect") {
+    spacehound::keynav::collector_state state;
+    for (int run = 0; run < 2; ++run) {
+      const auto result = spacehound::keynav::collect_hints(state, {});
+      std::printf("  collect: targets=%zu web=%zu predicate=%d\n", result.targets.size(), result.web_results,
+                  result.used_search_predicate ? 1 : 0);
+    }
+  } else if (how == "spacehound") {
+    // SpaceHound's own switch, then its release.
+    const auto accepted = spacehound::keynav::enable_manual_accessibility(pid);
+    std::printf("  enable: manual accepted=%d\n", accepted ? 1 : 0);
+    for (const double wait : {1.0, 2.0, 3.0}) {
+      pump(wait);
+      char label[32];
+      std::snprintf(label, sizeof label, "enabled +%.0fs", wait);
+      report(label);
+    }
+    spacehound::keynav::release_enhanced_accessibility();
+    std::printf("  released\n");
+  } else if (how == "pulse") {
+    // On until the focus read works, then off again: does the tree stay?
+    AXError error = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    std::printf("  set enhanced error=%d\n", static_cast<int>(error));
+    const auto start = std::chrono::steady_clock::now();
+    for (int poll = 0; poll < 100; ++poll) {
+      pump(0.05);
+      CFTypeRef focused = nullptr;
+      if (AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute, &focused) == kAXErrorSuccess) {
+        CFRelease(focused);
+        break;
+      }
+    }
+    std::printf("  focus readable after %.0f ms\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    error = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
+    std::printf("  unset enhanced error=%d\n", static_cast<int>(error));
+  } else {
+    const CFStringRef attribute =
+        how == "enhanced" ? CFSTR("AXEnhancedUserInterface") : CFSTR("AXManualAccessibility");
+    const AXError error = AXUIElementSetAttributeValue(app, attribute, kCFBooleanTrue);
+    std::printf("  set %s error=%d\n", how.c_str(), static_cast<int>(error));
+  }
+  for (const double wait : {0.2, 1.0, 3.0, 10.0}) {
+    pump(wait);
+    char label[32];
+    std::snprintf(label, sizeof label, "after +%.1fs", wait);
+    report(label);
+  }
+  CFRelease(system);
+  CFRelease(app);
+  return 0;
+}

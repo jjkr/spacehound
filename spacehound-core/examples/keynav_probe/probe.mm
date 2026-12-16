@@ -38,6 +38,9 @@
 //   jumps BUNDLE...
 //         Compare encodings of a gg/G scroll burst on the fixture page
 //         (served at http://127.0.0.1:8765/page.html).
+//   chromeax PID walk|manual|enhanced|pulse|collect|spacehound
+//         How a (fresh) Chromium browser's accessibility tree gets switched
+//         on: the system-wide focus read before and after each way.
 //   collect BUNDLE...
 //         Run the real hint collector on each app's raised window (counts and
 //         timings only; nothing is activated).
@@ -2132,6 +2135,7 @@ auto keynav_collect_check(const std::vector<std::string> &bundles, const std::st
 auto keynav_count_tabs(const std::string &bundle) -> int;
 auto keynav_electron_check(const std::string &settings_path, const std::string &bundle) -> int;
 auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int;
+auto keynav_chrome_ax_check(pid_t pid, const std::string &how) -> int;
 auto keynav_browser_check(const std::string &settings_path, const std::string &url,
                           const std::vector<std::string> &bundles) -> int;
 
@@ -2188,6 +2192,9 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
     }
     if (command == "tabs" && !a.positional.empty()) {
       return keynav_count_tabs(a.positional[0]);
+    }
+    if (command == "chromeax" && a.positional.size() >= 2) {
+      return keynav_chrome_ax_check(static_cast<pid_t>(std::stoi(a.positional[0])), a.positional[1]);
     }
     if (command == "jumps") {
       return keynav_jump_experiment(a.positional);

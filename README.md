@@ -283,7 +283,7 @@ first.
 | **Switch workspaces on the focused display** | Change the Space on the display with the focused window (the cursor is not moved). When off, the Space changes on the display under the cursor. | On |
 | **Move cursor to the target display** | Jump the cursor to the destination display when switching displays. When off, the cursor stays where it is. | On |
 | **Use navigation keys when focus is unknown** | When an app doesn't report what has focus, use `j`, `k`, and `o` there anyway instead of letting keys through. | Off |
-| **Turn on accessibility in Chrome and Electron apps** | Let Keyboard Navigation find links and text fields in those apps, at the cost of a little memory in them. | On |
+| **Turn on accessibility in Chrome and Electron apps** | Let Keyboard Navigation find links and text fields in those apps, at the cost of a little memory in them. In Chrome it uses the setting screen readers use, which can make window managers such as Rectangle move Chrome's windows more slowly; SpaceHound turns it off again when it quits or you turn this off. | On |
 
 Changes take effect when you press **OK** (which also closes the window) or
 **Apply** (which keeps it open). While there are edits you haven't saved, the

@@ -366,6 +366,10 @@ controller::controller() : key_source_(cg::event_source::create(kCGEventSourceSt
   }
 }
 
+controller::~controller() {
+  release_enhanced_accessibility();
+}
+
 void controller::post_arrow(action act) {
   const auto code = menu_arrow_key_code(act);
   if (code == 0) {
@@ -420,6 +424,9 @@ void controller::sync_state(const std::shared_ptr<const runtime_settings> &setti
       status_items_.start();
     } else {
       status_items_.stop();
+    }
+    if (!settings || !settings->enabled || !settings->chromium_accessibility) {
+      reader_.async([](void *) { release_enhanced_accessibility(); }, nullptr);
     }
     publish_insert(0);
   }
@@ -571,6 +578,11 @@ void controller::app_activated(const runtime_settings &settings, pid_t pid) {
           auto system_wide = ax::ui_element::create_system_wide();
           const auto app = copy_element(system_wide.view(), cf::string_view{kAXFocusedApplicationAttribute});
           if (!app || app.view().get_pid(pid) != kAXErrorSuccess) {
+            // A Chromium browser without its tree isn't AX's focused
+            // application either.
+            pid = ns::workspace::shared().frontmost_application_pid().value_or(0);
+          }
+          if (pid == 0) {
             return;
           }
         }

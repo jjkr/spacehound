@@ -332,7 +332,7 @@ default when absent, and older builds ignore unknown top-level fields, so
 | `newTabInBackground`          | `true`                                              | `O` uses ⌘-click (`true`) or ⌘⇧-click (`false`)                                                                           |
 | `restoreCursorAfterClick`     | `true`                                              |                                                                                                                           |
 | `uncertainFocus`              | `"passthrough"`                                     | or `"normal"`                                                                                                             |
-| `enableChromiumAccessibility` | `true`                                              | Sets `AXManualAccessibility` on Chromium/Electron apps (§6.5)                                                             |
+| `enableChromiumAccessibility` | `true`                                              | Sets `AXManualAccessibility` on Chromium/Electron apps, or `AXEnhancedUserInterface` on Chrome (§6.5)                     |
 | `bindings`                    | as above                                            | Action id → list of key sequences. Sequences are 1–2 printable characters. An empty list unbinds. Unknown ids are ignored |
 | `appRules`                    | `[]`                                                | User rules. Built-ins are in code (§2.6)                                                                                  |
 
@@ -702,8 +702,9 @@ and 89 targets afterwards. Firefox rejects it (−25205) and doesn't need it.
 Avoid
 `AXEnhancedUserInterface`: it is known to break window animations and
 positioning, and window managers have hit those bugs. Use it only if the spike
-shows a Chromium browser ignores `AXManualAccessibility`, and then only while
-hints are being collected.
+shows a Chromium browser ignores `AXManualAccessibility`. (Chrome does; see
+below. It can't be limited to hint collection, because Chrome drops its tree
+when the attribute is cleared and focus reads need the tree too.)
 
 **Revised after Phase 4.** Phase 3 set the attribute only at an app's first
 hint collection. That was a chicken-and-egg problem. Until the tree exists, a
@@ -721,8 +722,36 @@ The attribute is now set, once per process (`enable_manual_accessibility`):
 - **At hint collection** as before. It waits only for whatever remains of the
   300 ms the tree takes to build.
 
-There's no bundle detection: other apps refuse the attribute at once
-(~0.1 ms).
+There's no bundle detection for `AXManualAccessibility`: other apps refuse
+it at once (~0.1 ms).
+
+**Revised after release (v0.6.0): Chrome refuses it.** Chrome 159 answers
+`AXManualAccessibility` with `kAXErrorAttributeUnsupported` (−25205). A
+freshly started Chrome then reports no focused element *and* no focused
+application (`kAXErrorNoValue`, −25212), so every key passes and hints find
+nothing. It worked during development only because the Chrome in use had
+had its tree switched on earlier and kept it. Measured on fresh Chrome
+processes (throwaway profiles; probe `chromeax PID walk|manual|enhanced|pulse|collect|spacehound`):
+
+| Tried | Focus read afterwards |
+| --- | --- |
+| A tree walk (36 nodes), or the hint collector | still −25212 after 10 s |
+| `AXManualAccessibility` | refused (−25205); still −25212 |
+| `AXEnhancedUserInterface` | answers −25208 (not implemented), yet the page's `AXWebArea` is focused ~2–3 s later |
+| … then cleared again | back to −25212 at once |
+
+So when the Electron switch is refused and the app is Chromium (its bundle
+has a `… Helper (Renderer).app`, in its framework's `Helpers` for browsers or
+beside it for Electron), `enable_manual_accessibility` sets
+`AXEnhancedUserInterface` and leaves it on: Chrome drops the tree as soon as
+it is cleared. Nothing waits the ~2 s for it. `release_enhanced_accessibility`
+clears it when the runtime stops (the controller's destructor) and when
+`enabled` or `enableChromiumAccessibility` turns off; those apps are asked
+again later. The known cost is the one above: window managers that animate
+frames see slow moves and resizes of Chrome's windows while it is on.
+
+Because AX names no focused application in that state, the hint collector
+and the unknown-focus path fall back to the workspace's frontmost app pid.
 
 Cost: enabling the tree adds renderer CPU and memory. The
 `enableChromiumAccessibility` setting lets users opt out, at the price of

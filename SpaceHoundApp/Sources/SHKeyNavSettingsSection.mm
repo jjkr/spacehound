@@ -195,12 +195,13 @@ auto small_label(NSString *text) -> NSTextField * {
     [factory toggleRowForSwitch:self.uncertainFocusNormalSwitch
                           title:@"Use navigation keys when focus is unknown"
                        subtitle:@"When an app doesn't report what has focus, Keyboard Navigation normally "
-                                @"lets keys through in case you're typing. Turn this on to use j, k, and f "
+                                @"lets keys through in case you're typing. Turn this on to use j, k, and o "
                                 @"there anyway."],
     [factory toggleRowForSwitch:self.chromiumAccessibilitySwitch
                           title:@"Turn on accessibility in Chrome and Electron apps"
                        subtitle:@"Lets Keyboard Navigation find links and text fields in apps such as "
-                                @"Chrome, Slack, and Obsidian. Those apps use a little more memory."],
+                                @"Chrome, Slack, and Obsidian. Those apps use a little more memory, and "
+                                @"window managers may move Chrome's windows more slowly."],
   ];
 }
 
