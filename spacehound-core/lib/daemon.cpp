@@ -579,6 +579,16 @@ auto compile_action(
     return result;
   }
 
+  if (action_id == "keynav_scroll_down") {
+    result.local = detail::local_action::keynav_scroll_down;
+    return result;
+  }
+
+  if (action_id == "keynav_scroll_up") {
+    result.local = detail::local_action::keynav_scroll_up;
+    return result;
+  }
+
   return std::nullopt;
 }
 
@@ -757,10 +767,20 @@ auto initialize_runtime(
             const auto config = context->config.load();
             const auto keyboard_navigation = std::shared_ptr<const keynav::runtime_settings>(
                 config, &config->keyboard_navigation);
+            const auto key_code =
+                static_cast<std::uint16_t>(event.integer_field(kCGKeyboardEventKeycode));
             if (type == kCGEventKeyUp) {
+              if (context->keyboard_navigation.hotkey_up(key_code)) {
+                return nullptr;
+              }
               return context->keyboard_navigation.on_key_event(event, type, keyboard_navigation)
                          ? nullptr
                          : event_ref;
+            }
+            // Hotkeys ignore autorepeat; a held scroll hotkey keeps scrolling.
+            if (event.integer_field(kCGKeyboardEventAutorepeat) != 0 &&
+                context->keyboard_navigation.hotkey_repeat(key_code, *keyboard_navigation)) {
+              return nullptr;
             }
 
             for (const auto &hotkey : config->active_hotkeys) {
@@ -774,6 +794,14 @@ auto initialize_runtime(
                   break;
                 case detail::local_action::keynav_exit_text_field:
                   context->keyboard_navigation.exit_text_field();
+                  break;
+                case detail::local_action::keynav_scroll_down:
+                  context->keyboard_navigation.hotkey_scroll(
+                      keynav::action::scroll_down, key_code, *keyboard_navigation);
+                  break;
+                case detail::local_action::keynav_scroll_up:
+                  context->keyboard_navigation.hotkey_scroll(
+                      keynav::action::scroll_up, key_code, *keyboard_navigation);
                   break;
                 case detail::local_action::none:
                   execute_hotkey(hotkey, context->synthetic_source.view());

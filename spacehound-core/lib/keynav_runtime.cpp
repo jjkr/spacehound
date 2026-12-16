@@ -14,6 +14,9 @@
 #include <spacehound/cf.hpp>
 #include <spacehound/ns.hpp>
 
+#include <spacehound/keynav_scroll.hpp>
+
+#include "internal/keynav_ax.hpp"
 #include "internal/logging.hpp"
 
 namespace spacehound::keynav {
@@ -24,45 +27,15 @@ using clock = std::chrono::steady_clock;
 
 constexpr auto focus_deadline = std::chrono::milliseconds{25};
 constexpr auto timeout_backoff = std::chrono::seconds{3};
-// Bounds how long the reader's queue waits on one app for the attributes of
-// the focused element (the system-wide read itself cannot be bounded).
-constexpr float element_timeout_seconds = 0.25F;
 constexpr std::size_t max_bundle_cache = 256;
 constexpr int max_ancestor_depth = 40;
 
-// Whether this process is the active app. AX calls on our own elements run
-// AppKit code on the calling thread (no IPC), which is unsafe off the main
-// thread and has deadlocked a window's lock, so our own UI is never read.
-auto own_process_active() -> bool {
-  return ns::running_application::with_process_identifier(getpid()).is_active();
-}
-
-auto to_utf8(CFTypeRef value) -> std::string {
-  if (value == nullptr || CFGetTypeID(value) != CFStringGetTypeID()) {
-    return {};
-  }
-  return cf::string_view{static_cast<CFStringRef>(value)}.to_utf8().value_or(std::string{});
-}
-
-auto is_element(CFTypeRef value) -> bool {
-  return value != nullptr && CFGetTypeID(value) == AXUIElementGetTypeID();
-}
-
-auto copy_element(ax::ui_element_view element, cf::string_view attribute) -> ax::ui_element {
-  cf::type value;
-  if (element.copy_attribute_value(attribute, value) != kAXErrorSuccess || !is_element(value.get())) {
-    return {};
-  }
-  return ax::ui_element::retain(ax::ui_element_view{static_cast<AXUIElementRef>(value.get())});
-}
-
-auto copy_role(ax::ui_element_view element) -> std::string {
-  cf::type value;
-  if (element.copy_attribute_value(ax::role_attribute, value) != kAXErrorSuccess) {
-    return {};
-  }
-  return to_utf8(value.get());
-}
+using detail::copy_element;
+using detail::copy_role;
+using detail::element_timeout_seconds;
+using detail::is_element;
+using detail::own_process_active;
+using detail::to_utf8;
 
 // Role, subrole and editable ancestor in one round trip.
 auto read_attributes(ax::ui_element_view element, AXError &error) -> focus_attributes {
@@ -131,6 +104,7 @@ auto compile_settings(const settings::keynav_settings &source,
   runtime_settings result;
   result.enabled = source.enabled;
   result.scroll_step = source.scroll_step;
+  result.smooth_scroll = source.smooth_scroll;
   result.policy = source.uncertain_focus == settings::keynav_uncertain_focus::normal
                       ? uncertain_policy::normal
                       : uncertain_policy::passthrough;
@@ -316,6 +290,10 @@ void focus_reader::async(void (*job)(void *), void *context) const {
   dispatch_async_f(state_->queue, context, job);
 }
 
+auto focus_reader::queue() const -> dispatch_queue_t {
+  return state_->queue;
+}
+
 auto focus_reader::read(std::chrono::milliseconds deadline) -> focus_read {
   bool expected = false;
   if (!state_->busy.compare_exchange_strong(expected, true)) {
@@ -426,12 +404,50 @@ auto controller::on_key_event(cg::event_view event,
   if (decision.command) {
     os_log_debug(diagnostics::keyboard_navigation_log(), "Command (action=%{public}s)",
                  action_id(*decision.command).data());
+    if (is_scroll_action(*decision.command)) {
+      scroller_.scroll(*decision.command, settings->scroll_step, settings->smooth_scroll);
+    }
   }
-  if (decision.released) {
-    os_log_debug(diagnostics::keyboard_navigation_log(), "Command released (action=%{public}s)",
-                 action_id(*decision.released).data());
+  if (decision.repeating && is_scroll_action(*decision.repeating)) {
+    repeat_scroll(*decision.repeating, *settings);
+  }
+  if (decision.released && is_scroll_action(*decision.released)) {
+    scroller_.release();
   }
   return decision.swallow;
+}
+
+void controller::hotkey_scroll(action act, std::uint16_t key_code, const runtime_settings &settings) {
+  held_hotkeys_[key_code] = act;
+  scroller_.scroll(act, settings.scroll_step, settings.smooth_scroll);
+}
+
+auto controller::hotkey_repeat(std::uint16_t key_code, const runtime_settings &settings) -> bool {
+  const auto held = held_hotkeys_.find(key_code);
+  if (held == held_hotkeys_.end()) {
+    return false;
+  }
+  repeat_scroll(held->second, settings);
+  return true;
+}
+
+// Smooth: a held key scrolls continuously. Otherwise each repeat is a step.
+void controller::repeat_scroll(action act, const runtime_settings &settings) {
+  if (settings.smooth_scroll) {
+    scroller_.hold(act, settings.scroll_step);
+  } else if (!hold_velocity(act, settings.scroll_step)) {
+    return;  // d u gg G do not repeat
+  } else {
+    scroller_.scroll(act, settings.scroll_step, false);
+  }
+}
+
+auto controller::hotkey_up(std::uint16_t key_code) -> bool {
+  if (held_hotkeys_.erase(key_code) == 0) {
+    return false;
+  }
+  scroller_.release();
+  return true;
 }
 
 // ---------------------------------------------------------------------------

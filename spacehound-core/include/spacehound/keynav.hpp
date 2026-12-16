@@ -216,6 +216,8 @@ struct decision final {
   std::optional<action> released;
   // An autorepeat of a held, swallowed key.
   bool repeat = false;
+  // On a repeat: the action the key's key-down ran, if any.
+  std::optional<action> repeating;
   mode effective = mode::off;
 
   [[nodiscard]] auto operator==(const decision &) const -> bool = default;

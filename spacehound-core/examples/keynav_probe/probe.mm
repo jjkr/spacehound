@@ -33,6 +33,11 @@
 //         A window with a text field and a table, for `runtime`.
 //   runtime SETTINGS_PATH FIXTURE_PID [--spotlight]
 //         Run the real runtime with keyboard navigation on (runtime_check.mm).
+//   browsers SETTINGS_PATH URL BUNDLE...
+//         Open the fixture page in each browser and check scrolling there.
+//   jumps BUNDLE...
+//         Compare encodings of a gg/G scroll burst on the fixture page
+//         (served at http://127.0.0.1:8765/page.html).
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -2099,12 +2104,15 @@ auto cmd_swhang(const args &a) -> int {
 
 auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, bool spotlight) -> int;
 auto keynav_fixture_window(double seconds) -> int;
+auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int;
+auto keynav_browser_check(const std::string &settings_path, const std::string &url,
+                          const std::vector<std::string> &bundles) -> int;
 
 extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc, char **argv) {
   @autoreleasepool {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc < 2) {
-      out("usage: KeyNavProbe hints|audit|focus|scroll|menu|extras|tap|hang|swhang|fixture|runtime ...\n");
+      out("usage: KeyNavProbe hints|audit|focus|scroll|menu|extras|tap|hang|swhang|fixture|runtime|browsers|jumps ...\n");
       return 1;
     }
     const std::string command = argv[1];
@@ -2131,6 +2139,17 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
         return 1;
       }
       return keynav_runtime_check(a.positional[0], std::atoi(a.positional[1].c_str()), a.flag("spotlight"));
+    }
+    if (command == "jumps") {
+      return keynav_jump_experiment(a.positional);
+    }
+    if (command == "browsers") {
+      if (a.positional.size() < 3) {
+        out("usage: browsers SETTINGS_PATH URL BUNDLE...\n");
+        return 1;
+      }
+      return keynav_browser_check(a.positional[0], a.positional[1],
+                                  {a.positional.begin() + 2, a.positional.end()});
     }
     if (command == "windows") return cmd_windows(a);
     if (command == "close") return cmd_close(a);

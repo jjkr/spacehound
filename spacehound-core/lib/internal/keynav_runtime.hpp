@@ -22,6 +22,8 @@
 #include <spacehound/keynav.hpp>
 #include <spacehound/settings.hpp>
 
+#include "keynav_scroller.hpp"
+
 namespace spacehound::keynav {
 
 // The keyboardNavigation settings, ready for the input thread.
@@ -31,6 +33,7 @@ struct runtime_settings final {
   std::vector<app_rule> user_rules;
   uncertain_policy policy = uncertain_policy::passthrough;
   int scroll_step = settings::default_scroll_step;
+  bool smooth_scroll = true;
 
   [[nodiscard]] auto operator==(const runtime_settings &) const -> bool = default;
 };
@@ -93,6 +96,9 @@ class focus_reader final {
   // happens), after any read in flight.
   void async(void (*job)(void *), void *context) const;
 
+  // The queue itself, for other AX work that must stay in order with reads.
+  [[nodiscard]] auto queue() const -> dispatch_queue_t;
+
  private:
   struct shared_state;
   std::shared_ptr<shared_state> state_;
@@ -117,12 +123,25 @@ class controller final {
   // The keynav_exit_text_field hotkey. Any thread.
   void exit_text_field();
 
+  // The keynav_scroll_down/up hotkeys (input thread). They scroll in every
+  // mode, including passthrough apps such as terminals; holding one scrolls
+  // continuously until its key-up.
+  void hotkey_scroll(action act, std::uint16_t key_code, const runtime_settings &settings);
+  // An autorepeat of a held scroll hotkey: true when it is ours (swallow it).
+  auto hotkey_repeat(std::uint16_t key_code, const runtime_settings &settings) -> bool;
+  // A key-up: true when it ends a held scroll hotkey (swallow it).
+  auto hotkey_up(std::uint16_t key_code) -> bool;
+
  private:
   void sync_state(const std::shared_ptr<const runtime_settings> &settings);
+  void repeat_scroll(action act, const runtime_settings &settings);
   auto focus_for(const runtime_settings &settings) -> focus_context;
 
   engine engine_;
   focus_reader reader_;
+  scroller scroller_{reader_.queue()};
+  // Scroll hotkeys held down, by key code (input thread only).
+  std::unordered_map<std::uint16_t, action> held_hotkeys_;
   std::atomic<bool> paused_{false};
   bool paused_seen_ = false;
   std::shared_ptr<const runtime_settings> settings_seen_;

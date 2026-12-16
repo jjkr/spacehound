@@ -152,9 +152,12 @@ for menu bar clicks.
 
 - **Which area scrolls**: the scroll area containing the focused element. If
   there isn't one, the **largest visible scroll area** in the focused window
-  (Vimium's rule). The chosen area is remembered per window until focus moves.
-  This means `j` in Mail scrolls the message list if the list has focus, and the
-  message body after you click into it.
+  (Vimium's rule). The chosen area is remembered while focus stays on the same
+  element. This means `j` in Mail scrolls the message list if the list has
+  focus, and the message body after you click into it. `d`/`u` move half the
+  area's visible height.
+- **⌥J/⌥K** scroll in every mode, so they work in terminals and other
+  Passthrough apps, and while typing. Holding one scrolls continuously.
 - **Smooth scrolling** (default on): each step is animated over ~100 ms, and a
   held key scrolls continuously at a constant speed until key-up, then eases
   out. With smooth scrolling off, each key repeat jumps one step.
@@ -371,7 +374,8 @@ Three principles drive the design:
 | Thread | Owns | Notes |
 | --- | --- | --- |
 | **Input thread** (new, `QOS_CLASS_USER_INTERACTIVE`, own `CFRunLoop`) | The active event tap (`keyDown`, `keyUp`, `flagsChanged`, gesture) and a separate **listen-only** tap for `leftMouseDown`/`rightMouseDown`/`otherMouseDown`/`scrollWheel` | Moving the tap off main also protects existing hotkeys from main-thread hiccups (Settings window, AppKit layout) |
-| **AX thread** (new, own `CFRunLoop`) | `AXObserver` run loop sources, focus classification, hint collection, AX actions, scroll animation timer | All AX IPC happens here, with per-app messaging timeouts |
+| **AX thread** (new, own `CFRunLoop`) | `AXObserver` run loop sources, focus classification, hint collection, AX actions | All AX IPC happens here, with per-app messaging timeouts. *Built so far as a serial dispatch queue (`com.jjkr.spacehound.keyboard-navigation`): focus reads, leaving text fields, and scroll target resolution* |
+| **Scroll queue** (serial dispatch queue, user-interactive) | The scroll animator and its 120 Hz timer; posts the scroll events | Separate from AX work, so a slow app never stutters an animation *(Phase 2)* |
 | **Main thread** | Overlay windows, HUD, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
 
 Moving the tap means `runtime_context::config` is read on the input thread and
@@ -670,7 +674,12 @@ Core dispatches these onto the main queue. The app never calls back into AX.
    traversal, max depth ~12) and pick the **largest by visible area**.
 3. With no `AXScrollArea` (Electron apps, terminals such as kitty), target the
    largest `AXWebArea`, else the window's centre.
-4. Cache per `(pid, window)` until a focus or window change.
+4. Reuse the result while the focused element is unchanged (`CFEqual`) and
+   it was last used under 2 s ago. Checking costs one system-wide focus read
+   (~0.3 ms), so no `AXObserver`s are needed.
+
+Measured on the scroll queue in Phase 2: 0.2–0.4 ms with a cached or
+ancestor target, 1.3–1.7 ms with a window search.
 
 ### 7.2 Delivery
 
@@ -685,20 +694,37 @@ anywhere. Warp-and-restore also works but isn't needed.
 
 `gg`/`G`: when the scroll area's `AXVerticalScrollBar` has a settable
 `AXValue` (Safari, TextEdit, Finder), set it to 0 or 1, which is exact and
-instant. Chrome and Firefox expose no page scroll bar, so post a large
-phased scroll instead.
+instant. Otherwise post a burst whose encoding depends on the target
+([measurements](keyboard-navigation-spikes.md#phase-2-scrolling)):
+
+- **Web content and unknown windows** (Chrome and Firefox pages, Electron,
+  terminals): one phased gesture of 20 × 5,000 px. Firefox caps an unphased
+  burst at ~2,400 px.
+- **Native scroll areas** without a settable bar: 40 unphased 1,000 px
+  events. A phased burst rubber-bands past the end, and a `gg` sent during
+  the bounce is mostly absorbed.
+- Never large line deltas: past ~1,000 lines per event they overflow and
+  scroll the wrong way in every browser.
 
 ### 7.3 Animation
 
-A display-synced timer on the AX thread posts pixel-delta scroll events with
+A 120 Hz timer on the scroll queue posts pixel-delta scroll events with
 proper `kCGScrollWheelEventScrollPhase` began/changed/ended values and
 `kCGScrollWheelEventIsContinuous`. **Phases are required, not cosmetic.** In
 Phase 0, AppKit (TextEdit, Finder) ignored small non-phased pixel deltas
 almost entirely, while phased events scrolled correctly everywhere. With
 phases, `NSScrollView` treats the scroll like trackpad input, including
-rubber-banding at the edges. Each step uses ease-out over ~100 ms. A held key
-runs at constant velocity (`scrollStep` × ~12 per second, matching key-repeat
-feel) until key-up, then eases out over ~120 ms.
+rubber-banding at the edges. Each step uses an exponential ease-out
+(τ = 30 ms, ~95 % within 90 ms), and a step that arrives mid-animation adds to
+what remains, in the same gesture. A held key runs at constant velocity
+(`scrollStep` × 12 per second) from its first autorepeat until key-up, then
+glides 60 ms' worth of that velocity with the same ease-out. With
+`smoothScroll` off, each step lands in one frame and each autorepeat is one
+more step.
+
+The animator (`keynav::scroll_animator`) is pure and unit-tested; it emits
+whole pixels and carries the remainder. AppKit lands a phased gesture ~3 px
+past its total (63 px for a 60 px step); browsers land it exactly.
 
 ---
 
@@ -782,12 +808,42 @@ Deliverable: modes switch correctly (verified by tests and debug logging), and
 nothing visible changes yet. Bound keys are swallowed but their commands only
 log until Phase 2.
 
-### Phase 2: Scrolling
+### Phase 2: Scrolling — ✅ done
 
 - Scroll target resolution and caching; delivery mechanism from Phase 0
 - Smooth and continuous scroll animator with key-up handling
 - Bindings `j k h l d u gg G`; hotkeys `keynav_scroll_down/up`
 - Deliverable: scroll anywhere outside text fields; terminals scroll with ⌥J/⌥K
+
+Status:
+
+- **Done:**
+  - `keynav_scroll.{hpp,cpp}`: what each action means in pixels, and the
+    animator (pure, 6 new tests).
+  - `keynav_scroller.{hpp,cpp}`: target resolution on the AX queue,
+    animation and delivery on the scroll queue.
+  - The engine now reports which action an autorepeat continues
+    (`decision::repeating`), and the controller drives the scroller from
+    commands, repeats, and key-ups.
+  - `keynav_scroll_down`/`keynav_scroll_up` hotkeys (⌥J/⌥K, on by default
+    while Keyboard Navigation is enabled). A held one scrolls until its
+    key-up, which is swallowed too.
+  - Verified live ([results](keyboard-navigation-spikes.md#phase-2-scrolling)):
+    the fixture check now has 52 checks, including steps, holds, half pages,
+    and both `gg`/`G` paths. A browser check covers Safari, Chrome, and
+    Firefox, and a passthrough app scrolls with ⌥J.
+- **Changed:**
+  - The target cache is keyed on the focused element, not on
+    `(pid, window)`, and needs no `AXObserver`s (§7.1).
+  - `gg`/`G` pick their burst encoding by target (§7.2).
+  - The AX helpers shared by the focus reader and the scroller live in
+    `lib/internal/keynav_ax.hpp`, and so does the synthetic-event marker.
+- **Deferred:**
+  - Browser URL for `urlPattern` rules (Phase 3, which reads the web area for
+    hints anyway).
+  - Choosing a point that is not over a nested scroll box. Scrolling targets
+    the area's centre, so a map or `overflow: auto` box sitting there
+    scrolls instead of the page (Phase 6).
 
 ### Phase 3: Link hints in the focused window
 
@@ -842,7 +898,8 @@ spacehound-core/lib/keynav/focus_tracker.cpp         AX observers, snapshot
 spacehound-core/lib/keynav/hint_collector.cpp        AX traversal
 spacehound-core/lib/keynav/hint_labels.cpp           label generation (pure)
 spacehound-core/lib/keynav/actions.cpp               press/focus/click/⌘-click, cursor restore
-spacehound-core/lib/keynav/scroller.cpp              target resolution, delivery, animation
+spacehound-core/lib/keynav_scroll.cpp                scroll amounts and animator (pure; built in Phase 2)
+spacehound-core/lib/keynav_scroller.cpp              target resolution, delivery (built in Phase 2)
 spacehound-core/lib/keynav/ax_thread.cpp             AX thread + work queue
 spacehound-core/lib/daemon.cpp                       input thread, tap mask, keynav routing, atomic config
 spacehound-core/lib/settings.cpp + settings.hpp      keyboardNavigation parsing
@@ -907,7 +964,7 @@ app. Track it before and after changes.
 | Slow hint collection on heavy pages | Search predicate (measured 28–182 ms on a 6,000-control page), visible rows, budgets, key buffering |
 | Web apps with their own single-key shortcuts (Gmail, Docs, Figma) | URL-based app rules, built-in rules for the worst offenders, `passKeys` |
 | Chromium/Electron accessibility overhead and side effects | `AXManualAccessibility` only, never `AXEnhancedUserInterface` by default, plus a user opt-out |
-| Synthetic scroll mis-routing | Resolved in Phase 0: location-tagged events route correctly in every app tested |
+| Synthetic scroll mis-routing | Resolved in Phase 0: location-tagged events route correctly in every app tested. Remaining: a nested scroller under the target's centre takes the scroll (Phase 6) |
 | Private-ish attributes (`AXManualAccessibility`, search predicates) changing | Feature-detect at runtime and degrade to the tree walk |
 | Privacy: the feature sees every keystroke | Already true for hotkeys. Keys are classified and discarded, never stored or logged. Document this in the README |
 

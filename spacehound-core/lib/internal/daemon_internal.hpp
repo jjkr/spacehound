@@ -18,17 +18,20 @@
 #include <spacehound/gesture.hpp>
 #include <spacehound/settings.hpp>
 
+#include "keynav_ax.hpp"
 #include "keynav_runtime.hpp"
 
 namespace spacehound::daemon::detail {
 
-inline constexpr std::int64_t synthetic_event_marker = 0x5348544150494E47LL;
+inline constexpr std::int64_t synthetic_event_marker = keynav::detail::synthetic_event_marker;
 
 // Hotkeys handled inside the runtime rather than by a control request.
 enum class local_action {
   none,
   keynav_toggle,
   keynav_exit_text_field,
+  keynav_scroll_down,
+  keynav_scroll_up,
 };
 
 struct compiled_hotkey final {

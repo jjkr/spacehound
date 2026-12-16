@@ -55,6 +55,8 @@ constexpr known_hotkey_metadata known_hotkeys[] = {
     {"expose_toggle", "System", "Toggle App Expose"},
     {"keynav_toggle", "Keyboard Navigation", "Pause or Resume Keyboard Navigation"},
     {"keynav_exit_text_field", "Keyboard Navigation", "Leave Text Field"},
+    {"keynav_scroll_down", "Keyboard Navigation", "Scroll Down (Any App)"},
+    {"keynav_scroll_up", "Keyboard Navigation", "Scroll Up (Any App)"},
 };
 
 auto make_error(NSInteger code, NSString *description) -> NSError * {

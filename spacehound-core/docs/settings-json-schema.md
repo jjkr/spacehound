@@ -341,6 +341,8 @@ These are the stable v1 action ids.
 
 - `keynav_toggle`: pause or resume Keyboard Navigation
 - `keynav_exit_text_field`: leave the focused text field so normal-mode keys work again
+- `keynav_scroll_down`, `keynav_scroll_up`: scroll in any app, including terminals and other
+  passthrough apps and while typing in a text field; hold to scroll continuously
 
 ## Default Values
 
@@ -383,7 +385,9 @@ The canonical default document is:
     "mission_control_toggle": { "key": "w", "modifiers": ["option"], "enabled": true },
     "expose_toggle": { "key": "e", "modifiers": ["option"], "enabled": true },
     "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true },
-    "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false }
+    "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false },
+    "keynav_scroll_down": { "key": "j", "modifiers": ["option"], "enabled": true },
+    "keynav_scroll_up": { "key": "k", "modifiers": ["option"], "enabled": true }
   },
   "fastSwipe": true,
   "workspaceTargetsFocusedDisplay": true,

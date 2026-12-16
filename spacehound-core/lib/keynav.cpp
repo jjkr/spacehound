@@ -422,7 +422,8 @@ auto engine::on_key(const key_event &event,
 
   if (const auto held = held_.find(event.key_code); held != held_.end()) {
     if (event.autorepeat) {
-      return decision{.swallow = true, .repeat = true, .effective = mode::normal};
+      return decision{
+          .swallow = true, .repeat = true, .repeating = held->second, .effective = mode::normal};
     }
     held_.erase(held);  // its key-up was lost
   }

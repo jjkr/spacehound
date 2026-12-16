@@ -241,6 +241,11 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
       .modifiers = {"option"},
       .enabled = true,
   };
+  document.hotkeys["keynav_scroll_down"] = settings::hotkey_setting{
+      .key = "j",
+      .modifiers = {"option"},
+      .enabled = true,
+  };
 
   const auto disabled = detail::compile_runtime_config(document);
   EXPECT_TRUE(disabled.active_hotkeys.empty());
@@ -249,12 +254,14 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
 
   document.keyboard_navigation.enabled = true;
   const auto enabled = detail::compile_runtime_config(document);
-  ASSERT_EQ(enabled.active_hotkeys.size(), 2U);
+  ASSERT_EQ(enabled.active_hotkeys.size(), 3U);
   EXPECT_EQ(enabled.active_hotkeys[0].action_id, "keynav_exit_text_field");
   EXPECT_EQ(enabled.active_hotkeys[0].local, detail::local_action::keynav_exit_text_field);
   EXPECT_EQ(enabled.active_hotkeys[0].key_code, kVK_Escape);
-  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_toggle);
-  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_V);
+  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_scroll_down);
+  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_J);
+  EXPECT_EQ(enabled.active_hotkeys[2].local, detail::local_action::keynav_toggle);
+  EXPECT_EQ(enabled.active_hotkeys[2].key_code, kVK_ANSI_V);
   EXPECT_TRUE(enabled.keyboard_navigation.enabled);
   EXPECT_EQ(enabled.keyboard_navigation.keys, spacehound::keynav::keymap::defaults());
 }
@@ -264,6 +271,8 @@ TEST(daemon_tests, keynav_settings_compile_bindings_rules_and_policy) {
   settings::keynav_settings source = settings::default_keynav_settings();
   source.enabled = true;
   source.uncertain_focus = settings::keynav_uncertain_focus::normal;
+  source.scroll_step = 90;
+  source.smooth_scroll = false;
   source.bindings["scroll_down"] = {"j", "n"};
   source.bindings["scroll_up"] = {"g"};        // prefix of scroll_to_top's gg, declared later
   source.bindings["link_hints"] = {};          // unbound
@@ -279,6 +288,8 @@ TEST(daemon_tests, keynav_settings_compile_bindings_rules_and_policy) {
 
   EXPECT_TRUE(compiled.enabled);
   EXPECT_EQ(compiled.policy, keynav::uncertain_policy::normal);
+  EXPECT_EQ(compiled.scroll_step, 90);
+  EXPECT_FALSE(compiled.smooth_scroll);
   EXPECT_EQ(compiled.keys.lookup(U"n").act, keynav::action::scroll_down);
   EXPECT_EQ(compiled.keys.lookup(U"g").act, keynav::action::scroll_up);
   EXPECT_EQ(compiled.keys.lookup(U"gg").kind, keynav::match_kind::none);

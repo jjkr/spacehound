@@ -7,6 +7,7 @@
 #include <vector>
 
 #include <spacehound/keynav.hpp>
+#include <spacehound/keynav_scroll.hpp>
 
 namespace {
 
@@ -220,6 +221,7 @@ TEST_F(engine_test, bound_key_runs_and_swallows_down_and_up) {
                           page());
   EXPECT_TRUE(repeat.swallow);
   EXPECT_TRUE(repeat.repeat);
+  EXPECT_EQ(repeat.repeating, action::scroll_down);
   EXPECT_FALSE(repeat.command.has_value());
 
   const auto release = key(up(U'j'), page());
@@ -382,6 +384,120 @@ TEST_F(engine_test, reset_clears_state) {
   EXPECT_TRUE(engine.pending().empty());
   EXPECT_FALSE(engine.explicit_insert_pid().has_value());
   EXPECT_FALSE(key(up(U'j'), page()).swallow);
+}
+
+// --- scrolling -------------------------------------------------------------
+
+struct scroll_totals final {
+  int dx = 0;
+  int dy = 0;
+  int began = 0;
+  int ended = 0;
+  int ticks = 0;
+  std::vector<keynav::scroll_phase> phases;
+};
+
+// Runs the animator at 120 Hz until it stops (or `max_seconds` passes).
+auto run(keynav::scroll_animator &animator, double max_seconds = 2.0) -> scroll_totals {
+  scroll_totals totals;
+  for (double t = 0.0; t < max_seconds && animator.active(); t += 1.0 / 120.0) {
+    ++totals.ticks;
+    for (const auto &frame : animator.tick(1.0 / 120.0)) {
+      totals.dx += frame.dx;
+      totals.dy += frame.dy;
+      totals.began += frame.phase == keynav::scroll_phase::began ? 1 : 0;
+      totals.ended += frame.phase == keynav::scroll_phase::ended ? 1 : 0;
+      totals.phases.push_back(frame.phase);
+    }
+  }
+  return totals;
+}
+
+TEST(keynav_tests, plan_scroll_maps_actions_to_pixels) {
+  using keynav::scroll_kind;
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_down, 60, 800)->delta, (keynav::scroll_vector{.y = -60}));
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_up, 60, 800)->delta, (keynav::scroll_vector{.y = 60}));
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_left, 60, 800)->delta, (keynav::scroll_vector{.x = 60}));
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_right, 60, 800)->delta, (keynav::scroll_vector{.x = -60}));
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_half_page_down, 60, 801)->delta,
+            (keynav::scroll_vector{.y = -401}));
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_half_page_up, 60, 0)->delta, (keynav::scroll_vector{.y = 240}));
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_to_top, 60, 800)->kind, scroll_kind::jump_top);
+  EXPECT_EQ(keynav::plan_scroll(action::scroll_to_bottom, 60, 800)->kind, scroll_kind::jump_bottom);
+  EXPECT_FALSE(keynav::plan_scroll(action::link_hints, 60, 800).has_value());
+  EXPECT_EQ(keynav::hold_velocity(action::scroll_down, 60), (keynav::scroll_vector{.y = -720}));
+  EXPECT_FALSE(keynav::hold_velocity(action::scroll_half_page_down, 60).has_value());
+}
+
+TEST(keynav_tests, animator_eases_a_step_with_phases) {
+  keynav::scroll_animator animator;
+  animator.add_distance({.y = -60});
+  const auto totals = run(animator);
+  EXPECT_EQ(totals.dy, -60);
+  EXPECT_EQ(totals.dx, 0);
+  EXPECT_EQ(totals.began, 1);
+  EXPECT_EQ(totals.ended, 1);
+  EXPECT_EQ(totals.phases.front(), keynav::scroll_phase::began);
+  EXPECT_EQ(totals.phases.back(), keynav::scroll_phase::ended);
+  EXPECT_GT(totals.ticks, 3);   // spread over frames
+  EXPECT_LT(totals.ticks, 40);  // and done within ~a third of a second
+  EXPECT_FALSE(animator.active());
+}
+
+TEST(keynav_tests, animator_merges_steps_into_one_gesture) {
+  keynav::scroll_animator animator;
+  animator.add_distance({.y = -60});
+  int dy = 0;
+  for (const auto &frame : animator.tick(1.0 / 120.0)) {
+    dy += frame.dy;
+  }
+  animator.add_distance({.y = -60});
+  const auto rest = run(animator);
+  EXPECT_EQ(dy + rest.dy, -120);
+  EXPECT_EQ(rest.began, 0);
+  EXPECT_EQ(rest.ended, 1);
+}
+
+TEST(keynav_tests, animator_holds_a_velocity_then_glides_on_release) {
+  keynav::scroll_animator animator;
+  animator.add_distance({.y = -60});
+  animator.set_velocity({.y = -720});
+  int dy = 0;
+  for (int i = 0; i < 60; ++i) {  // half a second
+    for (const auto &frame : animator.tick(1.0 / 120.0)) {
+      dy += frame.dy;
+    }
+  }
+  EXPECT_NEAR(dy, -60 - 360, 2);
+  EXPECT_TRUE(animator.active());
+  animator.release();
+  const auto glide = run(animator);
+  EXPECT_NEAR(glide.dy, -43, 2);  // 720 px/s × 60 ms
+  EXPECT_EQ(glide.ended, 1);
+  EXPECT_FALSE(animator.active());
+}
+
+TEST(keynav_tests, animator_without_smoothing_moves_in_one_tick) {
+  keynav::scroll_animator animator{false};
+  animator.add_distance({.x = 30, .y = -60});
+  const auto frames = animator.tick(1.0 / 120.0);
+  ASSERT_EQ(frames.size(), 3U);
+  EXPECT_EQ(frames[0].phase, keynav::scroll_phase::began);
+  EXPECT_EQ(frames[1], (keynav::scroll_frame{.dx = 30, .dy = -60, .phase = keynav::scroll_phase::changed}));
+  EXPECT_EQ(frames[2].phase, keynav::scroll_phase::ended);
+  EXPECT_FALSE(animator.active());
+}
+
+TEST(keynav_tests, animator_cancel_ends_the_gesture) {
+  keynav::scroll_animator animator;
+  animator.add_distance({.y = -600});
+  (void)animator.tick(1.0 / 120.0);
+  animator.cancel();
+  const auto frames = animator.tick(1.0 / 120.0);
+  ASSERT_EQ(frames.size(), 1U);
+  EXPECT_EQ(frames[0].phase, keynav::scroll_phase::ended);
+  EXPECT_FALSE(animator.active());
+  EXPECT_TRUE(animator.tick(1.0 / 120.0).empty());
 }
 
 }  // namespace

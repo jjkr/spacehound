@@ -315,15 +315,76 @@ Notes for synthetic-key tests:
   event's characters are fixed when it is created, so setting ⇧ in its flags
   afterwards still types `g`.
 
+## Phase 2: Scrolling
+
+### Live checks
+
+The fixture now has two 200-row tables, one with a vertical scroller and one
+without. The check reads how far each table has scrolled from the table's
+`AXPosition` against its scroll area. All 52 checks pass, run several times:
+
+| Check | Result |
+| --- | --- |
+| `j` / `k` | +63 / −63 px (60 px step) |
+| Held `j`, 10 autorepeats over 0.3 s | +345 px |
+| `d` / `u` | +83 / −83 px (half of a 160 px view) |
+| `G` / `gg`, no scroller | bottom / top (unphased pixel burst) |
+| `G` / `gg`, scroller | bottom / top (scroll bar `AXValue`) |
+| ⌥J / ⌥K from the text field | scrolls the window's table |
+| Passthrough rule: `j`, then held ⌥J | `j` passes and does not scroll; ⌥J scrolls +345 px |
+| Spotlight (`--spotlight`): `j` | passes into the search field |
+
+Target resolution took 0.2–0.4 ms on the AX queue with a focused table or a
+cached target, and 1.3–1.7 ms when it searched the window (focus in the text
+field).
+
+AppKit lands a phased gesture ~3 px past its total in both directions;
+browsers land it exactly. The top of a table with a header is at −27 px: the
+scroll area includes the header.
+
+`browsers` opens the page fixture in each browser and drives it with the real
+runtime:
+
+| | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| `j`, `k` | 60 px, back | 60 px, back | 60 px, back |
+| `d` (half the view) | 516 px | 584 px | 611 px |
+| Held `j`, 0.3 s | +343 px | +343 px | +343 px |
+| `G`, `gg` | bottom, top (scroll bar) | bottom, top (phased burst) | bottom, top (phased burst) |
+| ⌥J | 60 px | 60 px | 60 px |
+| Inner scroll box | never moved | never moved | never moved |
+
+### Encoding a `gg`/`G` burst
+
+`jumps` posts six encodings, down and then up, at a point on the page.
+"Start" is where the page was before the burst; ✅ means the burst reached
+the end.
+
+| Burst | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| 20 × 2,000 lines | ❌ wrong way | ❌ wrong way | ❌ wrong way |
+| 40 × 100 lines | ✅ | ✅ | ❌ ~2,400 px |
+| 60 × 30 lines | ✅ | ✅ down, ❌ up 1,168 px | ❌ ~2,900 px |
+| 20 × 5,000 px, unphased | ✅ | ✅ | ❌ ~2,400 px |
+| 40 × 1,000 px, unphased | ✅ | ✅ | ❌ ~2,200 px |
+| 20 × 5,000 px, phased | ✅ | ✅ | ✅ |
+
+In the native fixture, the phased burst overshot into a rubber-band bounce
+(4,680 px against a 4,661 px end). A `gg` sent 0.4 s later moved only
+~175 px. Unphased pixel bursts stop at the end without bouncing. So jumps are
+phased for web content and unknown windows, and unphased for native scroll
+areas (§7.2 of the design).
+
 ## Still to verify (moved into later phases)
 
 | Item | Phase |
 | --- | --- |
-| Fast swipe on the input-thread tap (needs a real trackpad). Hotkey matching there is verified by the keynav hotkeys | 2 |
-| System-wide focus in Spotlight, Raycast and the Save panel (`runtime --spotlight` is ready, not yet run) | 2 |
-| Non-US and non-Latin layouts through `CGEventKeyboardGetUnicodeString` | 2 |
+| Fast swipe on the input-thread tap (needs a real trackpad). Hotkey matching there is verified by the keynav hotkeys | 5 |
+| System-wide focus in Raycast and the Save panel (Spotlight passes) | 3 |
+| Non-US and non-Latin layouts through `CGEventKeyboardGetUnicodeString` (needs another input source selected) | 5 |
+| Scrolling in Electron (Obsidian, VS Code) and terminals at the window or web-area centre, with the real app | 5 |
 | SpaceHound's own non-activating panels with key focus (the system-wide read itself may run in-process) | 3 |
-| Nested scroll boxes in Safari and Firefox | 2 |
+| A nested scroll box under the target's centre takes the scroll (Chrome, Phase 0); pick another point | 6 |
 | `AXPress` on Chrome web links that advertise no action; ⌘-click for `F` | 3 |
 | Obsidian's focusable `AXGroup`s as hint targets (visual check) | 3 |
 | Real heavy sites (the fixture is synthetic); multiple displays | 3 |
