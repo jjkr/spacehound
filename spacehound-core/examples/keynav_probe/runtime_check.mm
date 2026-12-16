@@ -30,6 +30,8 @@
 
 #include <spacehound/daemon.hpp>
 
+#include <dlfcn.h>
+
 #include "../../lib/internal/keynav_hinter.hpp"
 
 // 200 rows, so the fixture's table can scroll.
@@ -506,6 +508,9 @@ auto point_outside(CGRect frame) -> CGPoint {
   if (CGRectGetMaxY(frame) + 80 < CGRectGetMaxY(screen)) {
     return CGPointMake(CGRectGetMidX(frame), CGRectGetMaxY(frame) + 60);
   }
+  if (CGRectGetMinY(frame) >= 20) {
+    return CGPointMake(CGRectGetMidX(frame), 4);  // the menu bar, above a window that fills the screen
+  }
   return CGPointMake(-1, -1);
 }
 
@@ -551,6 +556,42 @@ auto keynav_fixture_window(double seconds) -> int {
   [window makeFirstResponder:table];
   [NSApp activateIgnoringOtherApps:YES];
   std::printf("fixture pid=%d\n", getpid());
+  if (getenv("KN_LOG_SCROLLS") != nullptr) {
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+                                          handler:^NSEvent *(NSEvent *event) {
+                                            const NSPoint at = event.locationInWindow;
+                                            std::printf("scroll received: window=%ld at=%.0f,%.0f dy=%.1f phase=%lu\n",
+                                                        static_cast<long>(event.windowNumber), at.x, at.y,
+                                                        event.scrollingDeltaY, static_cast<unsigned long>(event.phase));
+                                            if (event.windowNumber != 0 && getenv("KN_DUMP") != nullptr) {
+                                              CGEventRef cg = event.CGEvent;
+                                              const CGPoint where = CGEventGetLocation(cg);
+                                              std::printf("  location %.1f,%.1f\n", where.x, where.y);
+                                              for (int field = 0; field < 256; ++field) {
+                                                const double value = CGEventGetDoubleValueField(
+                                                    cg, static_cast<CGEventField>(field));
+                                                const auto whole = CGEventGetIntegerValueField(
+                                                    cg, static_cast<CGEventField>(field));
+                                                if (value != 0.0 || whole != 0) {
+                                                  std::printf("  f%d d=%.3f i=%lld\n", field, value,
+                                                              static_cast<long long>(whole));
+                                                }
+                                              }
+                                            }
+                                            if (event.windowNumber != 0) {
+                                              CGEventRef cg = event.CGEvent;
+                                              for (int field = 0; field < 256; ++field) {
+                                                const auto value = CGEventGetIntegerValueField(
+                                                    cg, static_cast<CGEventField>(field));
+                                                if (value == event.windowNumber) {
+                                                  std::printf("  field %d = window\n", field);
+                                                }
+                                              }
+                                            }
+                                            std::fflush(stdout);
+                                            return event;
+                                          }];
+  }
   std::fflush(stdout);
   pump(seconds);
   return 0;
@@ -761,10 +802,13 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
       move_pointer(outside);
       before = offset(table);
       press(kVK_ANSI_J);
+      pump(0.04);
+      check("pointer: elsewhere, mid-scroll the pointer has not moved", pointer_at(outside),
+            describe_point(outside));
       settle();
       check("pointer: elsewhere, j still scrolls the table", offset(table) - before > 30,
             describe(before, offset(table)));
-      check("pointer: and the pointer comes back", pointer_at(outside), describe_point(outside));
+      check("pointer: and the pointer is where it was", pointer_at(outside), describe_point(outside));
       before = offset(table);
       press(kVK_ANSI_J, 0, 0, 10);
       settle();
@@ -1232,6 +1276,9 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
         move_pointer(outside);
         const int from = at().y;
         press(kVK_ANSI_J);
+        pump(0.04);
+        check("pointer: elsewhere, mid-scroll the pointer has not moved", pointer_at(outside),
+              describe_point(outside));
         settle();
         check("pointer: elsewhere, j still scrolls the page", at().y > from, describe(from, at().y));
         check("pointer: and the pointer comes back", pointer_at(outside), describe_point(outside));
@@ -1562,21 +1609,63 @@ auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int {
   };
   const std::string title_before = title();
   const CGPoint before = where();
+  // The app's frontmost window under `at`.
+  std::int64_t window_id = 0;
+  CGRect window_bounds = CGRectNull;
+  if (CFArrayRef windows = CGWindowListCopyWindowInfo(
+          kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)) {
+    for (CFIndex index = 0; index < CFArrayGetCount(windows) && window_id == 0; ++index) {
+      auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(windows, index));
+      std::int64_t owner = 0;
+      std::int64_t layer = -1;
+      CGRect bounds{};
+      CFNumberGetValue(static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowOwnerPID)), kCFNumberSInt64Type,
+                       &owner);
+      CFNumberGetValue(static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowLayer)), kCFNumberSInt64Type,
+                       &layer);
+      CGRectMakeWithDictionaryRepresentation(static_cast<CFDictionaryRef>(CFDictionaryGetValue(info, kCGWindowBounds)),
+                                             &bounds);
+      if (owner == pid && layer == 0 && CGRectContainsPoint(bounds, at)) {
+        CFNumberGetValue(static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowNumber)), kCFNumberSInt64Type,
+                         &window_id);
+        window_bounds = bounds;
+      }
+    }
+    CFRelease(windows);
+  }
   const auto send = [&](int dy, int phase) {
     CGEventRef event = CGEventCreateScrollWheelEvent2(source, kCGScrollEventUnitPixel, 2, dy, 0, 0);
     CGEventSetLocation(event, at);
     CGEventSetFlags(event, 0);
     CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, 1);
     CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, phase);
-    if (mode == "hid") {
+    if (mode.find("51") != std::string::npos) {
+      CGEventSetIntegerValueField(event, static_cast<CGEventField>(51), window_id);
+    }
+    if (mode.find("loc") != std::string::npos) {
+      using set_window_location_fn = void (*)(CGEventRef, CGPoint);
+      static auto set_window_location =
+          reinterpret_cast<set_window_location_fn>(dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation"));
+      if (set_window_location != nullptr && !CGRectIsNull(window_bounds)) {
+        set_window_location(event, CGPointMake(at.x - window_bounds.origin.x, at.y - window_bounds.origin.y));
+      }
+    }
+    if (mode.find("win") != std::string::npos) {
+      CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointer, window_id);
+      CGEventSetIntegerValueField(event, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, window_id);
+    }
+    if (mode == "hid" || mode == "hidwin" || mode == "disassoc") {
       CGEventPost(kCGHIDEventTap, event);
-    } else if (mode == "session") {
+    } else if (mode == "session" || mode == "sessionwin") {
       CGEventPost(kCGSessionEventTap, event);
     } else {
       CGEventPostToPid(pid, event);
     }
     CFRelease(event);
   };
+  if (mode == "disassoc") {
+    CGAssociateMouseAndMouseCursorPosition(false);
+  }
   send(0, 1);
   for (int i = 0; i < 10; ++i) {
     send(-8, 2);
@@ -1584,6 +1673,18 @@ auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int {
   }
   send(0, 4);
   usleep(300000);
+  if (mode == "disassoc") {
+    CGAssociateMouseAndMouseCursorPosition(true);
+  }
+  std::printf("  window=%lld\n", static_cast<long long>(window_id));
+  if (title_before == "KN fixture") {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (AXUIElementRef table = find_by_identifier(app, @"kn-table")) {
+      std::printf("  table offset now %.0f\n", read_offset(table).offset);
+      CFRelease(table);
+    }
+    CFRelease(app);
+  }
   const CGPoint after = where();
   std::printf("%s: pointer %.0f,%.0f -> %.0f,%.0f moved=%d  page [%s] -> [%s]\n", mode.c_str(), before.x, before.y,
               after.x, after.y, (std::fabs(after.x - before.x) > 2 || std::fabs(after.y - before.y) > 2) ? 1 : 0,

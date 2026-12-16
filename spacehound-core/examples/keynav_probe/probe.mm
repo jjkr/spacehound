@@ -43,6 +43,16 @@
 //         timings only; nothing is activated).
 //   tabs BUNDLE
 //         Count the tabs in an app's focused window, as `browsers` does.
+//   press KEYCODE
+//         Post one key press at the HID level, as a keyboard would.
+//   listen [SECONDS]
+//         Print the scroll and mouse-moved events seen at the HID level.
+//   post-test MODE X Y [PID]
+//         Post a short phased scroll at X,Y and report whether the pointer
+//         moved and the page scrolled. MODE: hid, session, disassoc, pid,
+//         or pid plus `51` (window field), `win` (public window fields) and
+//         `loc` (window location), e.g. pid51loc. Run the fixture with
+//         KN_LOG_SCROLLS=1 (and KN_DUMP=1) to see what AppKit receives.
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>

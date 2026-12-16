@@ -471,19 +471,51 @@ The same posts from a binary without Accessibility access moved nothing and
 scrolled nothing: the window server dropped them, which is easy to mistake
 for a pass.
 
-Fix (§7.2): aim at the pointer when it is over the target, else at the
-centre and return the pointer once the scroll stops. The `runtime` check
-now checks the pointer:
+First fix: aim at the pointer when it is over the target, else at the
+centre and return the pointer once the scroll stops. In use the trip was
+very visible, and the return woke hover effects and tooltips where the
+pointer had been.
+
+### Posting to the app instead
+
+With `KN_LOG_SCROLLS=1` the fixture logs what AppKit receives. Events
+posted with `CGEventPostToPid` do arrive, but with `windowNumber` 0 and the
+location in screen coordinates, so AppKit has no window to give them to
+(Phase 0's ❌). An event through the window server carries the window
+number in integer field 51 (found by dumping every field), and its
+in-window location separately: with only field 51 set, `locationInWindow`
+came out as the window's corner. `CGEventSetWindowLocation` (private,
+re-exported by CoreGraphics from SkyLight) sets that location. The public
+`kCGMouseEventWindowUnderMousePointer` fields (91 and 92) change nothing.
+
+| `post-test` (10 phased events, 80 px) | Pointer moves | Fixture table | Safari | Chrome | Firefox |
+| --- | --- | --- | --- | --- | --- |
+| `CGEventPostToPid` | no | no | no | no | no |
+| + fields 91, 92 | no | | no | no | no |
+| + field 51 | no | no (wrong location) | | | |
+| + field 51 + `CGEventSetWindowLocation` | **no** | **yes**, same distance as HID | **80 px** | **80 px** | **80 px** |
+| HID tap with `CGAssociateMouseAndMouseCursorPosition(false)` | yes | | yes | yes | yes |
+| Session tap with fields 91, 92 | yes | | yes | yes | yes |
+
+Fix (§7.2): with the pointer over the target, aim at it through the HID
+tap; otherwise post straight to the app with field 51 and the window
+location. The pointer-return path stays as the fallback. The `runtime`
+check now checks the pointer, including a sample 40 ms into the scroll:
 
 | Check | Fixture | Safari | Chrome | Firefox |
 | --- | --- | --- | --- | --- |
 | Pointer over the target: `j` scrolls, pointer stays | ✅ | ✅ | ✅ | ✅ |
-| Pointer beside the window: `j` scrolls, pointer comes back | ✅ | ✅ | no room | no room |
-| Held `j` and a `G` burst, pointer beside the window | ✅ | | | |
+| Pointer elsewhere: `j` scrolls, pointer never moves (mid-scroll too) | ✅ | ✅ | ✅ | ✅ |
+| Held `j` and a `G` burst, pointer elsewhere | ✅ | | | |
 
-("No room": the window filled the screen.) The first version checked only
-that the pointer had reached the target before returning it, and a native
-`G` burst (40 events posted at once) carried it off again after the return.
+"Elsewhere" is beside the window, or the menu bar when the window fills the
+screen. While the return path was the only one, a native `G` burst (40
+events posted at once) carried the pointer off again after its return,
+until the scroller waited for the events to be applied first.
+
+Not yet checked with posting to the app: Electron apps and terminals
+(Phase 5, with the rest of their scrolling), and apps that don't use
+AppKit's event dispatch.
 
 ## Still to verify (moved into later phases)
 

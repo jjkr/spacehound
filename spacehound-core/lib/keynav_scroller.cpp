@@ -4,6 +4,7 @@
 #include "internal/keynav_scroller.hpp"
 
 #include <ApplicationServices/ApplicationServices.h>
+#include <dlfcn.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -79,21 +80,50 @@ auto near(CGPoint lhs, CGPoint rhs) -> bool {
   return std::fabs(lhs.x - rhs.x) <= 1.0 && std::fabs(lhs.y - rhs.y) <= 1.0;
 }
 
-// The owner of the frontmost window under `point` that can take a scroll,
-// or 0.
-auto window_owner_at(CGPoint point) -> pid_t {
-  std::vector<control::detail::window_record> windows;
-  if (!control::detail::load_on_screen_windows(windows)) {
-    return 0;
-  }
+// The frontmost window under `point` that can take a scroll, of `pid` alone
+// when it is not 0.
+auto window_at(const std::vector<control::detail::window_record> &windows, CGPoint point, pid_t pid = 0)
+    -> const control::detail::window_record * {
   for (const auto &window : windows) {
     if (window.layer >= 0 && window.layer <= max_scroll_window_layer && window.alpha > 0.0 &&
-        CGRectContainsPoint(window.bounds, point)) {
-      return window.pid;
+        (pid == 0 || window.pid == pid) && CGRectContainsPoint(window.bounds, point)) {
+      return &window;
     }
   }
-  return 0;
+  return nullptr;
 }
+
+// Posting a scroll straight to the app, so it never passes the window
+// server's pointer: the event must name its window and its location in that
+// window, as the window server would. Neither is public: the window is
+// integer field 51 (the one AppKit reads into -[NSEvent windowNumber]), and
+// the location is set by CGEventSetWindowLocation (CoreGraphics exports it
+// from SkyLight). Without them AppKit gets no window and drops the event.
+// Measured in docs/keyboard-navigation-spikes.md, "Scrolling moved the
+// pointer".
+constexpr auto window_number_field = static_cast<CGEventField>(51);
+using set_window_location_fn = void (*)(CGEventRef, CGPoint);
+
+auto set_window_location() -> set_window_location_fn {
+  static const auto function =
+      reinterpret_cast<set_window_location_fn>(dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation"));
+  return function;
+}
+
+// Where scroll events go.
+struct aim_point final {
+  CGPoint at{};  // global, top-left origin
+  pid_t pid = 0;
+  // Not 0: posted to `pid`, located in this window (whose top-left corner is
+  // `window_origin`), and the pointer never moves. 0: posted at the HID tap,
+  // which takes the pointer to `at`.
+  CGWindowID window = 0;
+  CGPoint window_origin{};
+
+  [[nodiscard]] auto same_as(const aim_point &other) const -> bool {
+    return near(at, other.at) && pid == other.pid && window == other.window;
+  }
+};
 
 struct scroll_target final {
   pid_t pid = 0;
@@ -216,7 +246,7 @@ struct scroller::state final {
   bool stopped = false;
   bool timer_running = false;
   bool has_point = false;
-  CGPoint point{};
+  aim_point point{};
   // Where the pointer was before a scroll aimed elsewhere carried it off
   // (a located scroll event moves the pointer to its location).
   std::optional<CGPoint> pointer_home;
@@ -331,26 +361,38 @@ struct scroller::state final {
 
   // --- scroll queue -------------------------------------------------------
 
-  void post(CGPoint at, scroll_frame frame) {
+  // Sends `event` as aimed: straight to the app when the aim names a window,
+  // else through the HID tap.
+  void send(const aim_point &aim, CGEventRef event) {
+    CGEventSetLocation(event, aim.at);
+    CGEventSetFlags(event, 0);
+    if (aim.window != 0) {
+      CGEventSetIntegerValueField(event, window_number_field, aim.window);
+      set_window_location()(event, CGPointMake(aim.at.x - aim.window_origin.x, aim.at.y - aim.window_origin.y));
+      CGEventPostToPid(aim.pid, event);
+      return;
+    }
+    CGEventPost(kCGHIDEventTap, event);
+    ++posted_events;
+  }
+
+  void post(const aim_point &aim, scroll_frame frame) {
     CGEventRef event =
         CGEventCreateScrollWheelEvent2(source, kCGScrollEventUnitPixel, 2, frame.dy, frame.dx, 0);
     if (event == nullptr) {
       return;
     }
-    CGEventSetLocation(event, at);
-    CGEventSetFlags(event, 0);
     CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, 1);
     CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, phase_value(frame.phase));
-    CGEventPost(kCGHIDEventTap, event);
-    ++posted_events;
+    send(aim, event);
     CFRelease(event);
   }
 
   // Points the animation at `at`, ending a gesture aimed elsewhere first.
   // `home` is where to put the pointer back once scrolling stops, when `at`
-  // is not where it already is.
-  void aim(CGPoint at, std::optional<CGPoint> home) {
-    if (has_point && !near(at, point) && animator.active()) {
+  // takes it away from there.
+  void aim(const aim_point &at, std::optional<CGPoint> home) {
+    if (has_point && !at.same_as(point) && animator.active()) {
       animator.cancel();
       for (const auto &frame : animator.tick(0.0)) {
         post(point, frame);
@@ -390,7 +432,7 @@ struct scroller::state final {
            clock::now() < deadline) {
       usleep(1000);
     }
-    if (!near(pointer_location(), point)) {
+    if (!near(pointer_location(), point.at)) {
       return;  // the user moved it
     }
     if (CGWarpMouseCursorPosition(home) == kCGErrorSuccess) {
@@ -422,7 +464,7 @@ struct scroller::state final {
     }
   }
 
-  void jump_burst(CGPoint at, std::optional<CGPoint> home, scroll_kind kind, bool native) {
+  void jump_burst(const aim_point &at, std::optional<CGPoint> home, scroll_kind kind, bool native) {
     if (animator.active()) {
       animator.cancel();
       for (const auto &frame : animator.tick(0.0)) {
@@ -440,7 +482,7 @@ struct scroller::state final {
     }
   }
 
-  void burst(CGPoint at, scroll_kind kind, bool native) {
+  void burst(const aim_point &at, scroll_kind kind, bool native) {
     const std::int32_t sign = kind == scroll_kind::jump_top ? 1 : -1;
     if (!native) {
       post(at, {.phase = scroll_phase::began});
@@ -456,10 +498,7 @@ struct scroller::state final {
       if (event == nullptr) {
         return;
       }
-      CGEventSetLocation(event, at);
-      CGEventSetFlags(event, 0);
-      CGEventPost(kCGHIDEventTap, event);
-      ++posted_events;
+      send(at, event);
       CFRelease(event);
     }
   }
@@ -546,15 +585,28 @@ void scroller::scroll(action act, int step, bool smooth) {
     if (request->kind != scroll_kind::step && self->jump_with_scroll_bar(*resolved, request->kind)) {
       return;
     }
-    // Scroll events go to the window under their location, and moving there
-    // takes the pointer along. So aim at the pointer when it is already over
-    // the target; otherwise at the target's centre, returning the pointer
-    // after.
+    // Scroll events go to the window under their location, and through the
+    // window server they take the pointer there. So:
+    // - pointer over the target (in a window of its app): aim at the pointer,
+    //   through the HID tap, like a trackpad. Nothing moves.
+    // - otherwise: aim at the target's centre, posted straight to the app
+    //   (see `window_number_field`), so the pointer stays and nothing under
+    //   it sees a move. Without that route, through the HID tap, with the
+    //   pointer put back once the scroll stops.
     const CGPoint pointer = pointer_location();
-    CGPoint at = resolved->point;
+    std::vector<control::detail::window_record> windows;
+    (void)control::detail::load_on_screen_windows(windows);
+    aim_point at{.at = resolved->point, .pid = resolved->pid};
     std::optional<CGPoint> home;
-    if (CGRectContainsPoint(resolved->frame, pointer) && window_owner_at(pointer) == resolved->pid) {
-      at = pointer;
+    const auto *under_pointer = window_at(windows, pointer);
+    if (CGRectContainsPoint(resolved->frame, pointer) && under_pointer != nullptr &&
+        under_pointer->pid == resolved->pid) {
+      at.at = pointer;
+    } else if (const auto *window = set_window_location() != nullptr
+                                        ? window_at(windows, resolved->point, resolved->pid)
+                                        : nullptr) {
+      at.window = window->window_id;
+      at.window_origin = window->bounds.origin;
     } else {
       home = pointer;
     }
