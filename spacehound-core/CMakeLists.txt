@@ -133,6 +133,8 @@ set(SPACEHOUND_SOURCES
   lib/display_switch.cpp
   lib/mission_control.cpp
   lib/ns.mm
+  lib/keynav.cpp
+  lib/keynav_runtime.cpp
   lib/settings.cpp
   lib/version.cpp
 )
@@ -300,11 +302,13 @@ if(SPACEHOUND_BUILD_EXAMPLES)
   # KeyNavProbe.app host is a fixed launcher that is granted Accessibility
   # once; the probe itself is a dylib the host loads, so rebuilding the probe
   # does not invalidate the grant.
-  add_library(keynav_probe MODULE examples/keynav_probe/probe.mm)
+  add_library(
+    keynav_probe MODULE examples/keynav_probe/probe.mm examples/keynav_probe/runtime_check.mm)
   target_compile_options(keynav_probe PRIVATE -fobjc-arc)
   target_link_libraries(
     keynav_probe
     PRIVATE
+      spacehound::core
       "${SPACEHOUND_APPLICATIONSERVICES_FRAMEWORK}"
       "${SPACEHOUND_APPKIT_FRAMEWORK}"
       "-framework Carbon"

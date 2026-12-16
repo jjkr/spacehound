@@ -11,6 +11,7 @@ extern "C" {
 os_log_t SHLogLifecycle(void);
 os_log_t SHLogPermissions(void);
 os_log_t SHLogNavigation(void);
+os_log_t SHLogKeyboardNavigation(void);
 os_log_t SHLogSettings(void);
 os_log_t SHLogUpdates(void);
 os_log_t SHLogLoginItem(void);

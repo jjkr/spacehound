@@ -43,6 +43,17 @@ inline const auto subrole_attribute = cf::string_view{kAXSubroleAttribute};
 inline const auto description_attribute = cf::string_view{kAXDescriptionAttribute};
 inline const auto selected_attribute = cf::string_view{kAXSelectedAttribute};
 inline const auto focused_attribute = cf::string_view{kAXFocusedAttribute};
+inline const auto focused_ui_element_attribute =
+    cf::string_view{kAXFocusedUIElementAttribute};
+inline const auto parent_attribute = cf::string_view{kAXParentAttribute};
+inline const auto window_attribute = cf::string_view{kAXWindowAttribute};
+inline const auto enabled_attribute = cf::string_view{kAXEnabledAttribute};
+inline const auto url_attribute = cf::string_view{kAXURLAttribute};
+// Set by Chromium and Firefox on inputs and contenteditable regions.
+inline const auto editable_ancestor_attribute = cf::string_view{CFSTR("AXEditableAncestor")};
+// Turns on the accessibility tree of Chromium-based and Electron apps.
+inline const auto manual_accessibility_attribute =
+    cf::string_view{CFSTR("AXManualAccessibility")};
 inline const auto menu_bar_role = cf::string_view{kAXMenuBarRole};
 inline const auto raise_action = cf::string_view{kAXRaiseAction};
 
@@ -272,6 +283,31 @@ class ui_element_view final {
   /// Resolves the Window Server id for the element via `_AXUIElementGetWindow`.
   auto get_window(CGWindowID &window) const noexcept -> AXError {
     return _AXUIElementGetWindow(get(), &window);
+  }
+
+  /// Copies several attributes in one round trip via
+  /// `AXUIElementCopyMultipleAttributeValues`. `values` is a CFArray in the
+  /// order of `attributes`; a missing attribute holds an AXValue of type
+  /// `kAXValueAXErrorType` (unless `stop_on_error` is set, in which case the
+  /// first error fails the call).
+  auto copy_multiple_attribute_values(
+      cf::view<CFArrayRef> attributes, bool stop_on_error, cf::type &values) const noexcept
+      -> AXError {
+    CFArrayRef copied = nullptr;
+    const AXError error = AXUIElementCopyMultipleAttributeValues(
+        get(),
+        attributes.get(),
+        stop_on_error ? kAXCopyMultipleAttributeOptionStopOnError : 0,
+        &copied);
+    values = error == kAXErrorSuccess ? cf::type::adopt(copied) : cf::type{};
+    return error;
+  }
+
+  /// Bounds how long calls on this element (or, on the system-wide element,
+  /// every element) wait for the app, via `AXUIElementSetMessagingTimeout`.
+  /// Zero restores the default.
+  auto set_messaging_timeout(float seconds) const noexcept -> AXError {
+    return AXUIElementSetMessagingTimeout(get(), seconds);
   }
 
   /// Returns the owning process id via `AXUIElementGetPid`.

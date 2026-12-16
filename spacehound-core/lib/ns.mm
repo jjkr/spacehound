@@ -62,6 +62,17 @@ auto running_application::is_active() const noexcept -> bool {
   return [cast_object<NSRunningApplication>(object_) isActive];
 }
 
+auto running_application::bundle_identifier() const -> std::string {
+  if (object_ == nullptr) {
+    return {};
+  }
+  @autoreleasepool {
+    NSString *identifier = [cast_object<NSRunningApplication>(object_) bundleIdentifier];
+    const char *utf8 = identifier.UTF8String;
+    return utf8 != nullptr ? std::string{utf8} : std::string{};
+  }
+}
+
 auto running_application::activate(application_activation_options options) const noexcept
     -> bool {
   if (object_ == nullptr) {

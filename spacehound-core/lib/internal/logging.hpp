@@ -19,6 +19,11 @@ inline auto navigation_log() noexcept -> os_log_t {
   return log;
 }
 
+inline auto keyboard_navigation_log() noexcept -> os_log_t {
+  static os_log_t log = os_log_create(subsystem, "keyboard-navigation");
+  return log;
+}
+
 inline auto settings_log() noexcept -> os_log_t {
   static os_log_t log = os_log_create(subsystem, "settings");
   return log;

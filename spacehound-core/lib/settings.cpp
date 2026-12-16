@@ -3,16 +3,21 @@
 
 #include <spacehound/settings.hpp>
 
+#include <spacehound/keynav.hpp>
+
 #include <pwd.h>
 #include <sys/types.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -61,6 +66,8 @@ constexpr known_hotkey_default known_hotkey_defaults[] = {
     {"window_focus_prev", "Tab", {"option", "shift"}, true},
     {"mission_control_toggle", "w", {"option"}, true},
     {"expose_toggle", "e", {"option"}, true},
+    {"keynav_toggle", "v", {"option"}, true},
+    {"keynav_exit_text_field", "escape", {"option"}, false},
 };
 
 auto make_error(error_code code, const std::filesystem::path &path, std::string message)
@@ -281,6 +288,151 @@ auto parse_hotkeys(const json &root, const std::filesystem::path &path)
   return result;
 }
 
+// --- keyboardNavigation ---------------------------------------------------
+// Lenient by design: a bad field takes its default instead of failing the
+// whole document.
+
+void read_bool(const json &object, std::string_view key, bool &value) {
+  if (const auto it = object.find(key); it != object.end() && it->is_boolean()) {
+    value = it->get<bool>();
+  }
+}
+
+auto valid_hint_characters(std::string_view text) -> bool {
+  const auto decoded = keynav::decode_utf8(text);
+  if (!decoded || decoded->size() < 2) {
+    return false;
+  }
+  std::set<char32_t> seen;
+  for (const char32_t ch : *decoded) {
+    const bool printable = ch > 0x20 && ch != 0x7F && !(ch >= 0x80 && ch < 0xA0);
+    const bool upper = ch >= U'A' && ch <= U'Z';
+    if (!printable || upper || !seen.insert(ch).second) {
+      return false;
+    }
+  }
+  return true;
+}
+
+auto parse_key_sequences(const json &value) -> std::optional<std::vector<std::string>> {
+  if (!value.is_array()) {
+    return std::nullopt;
+  }
+  std::vector<std::string> result;
+  for (const auto &item : value) {
+    if (!item.is_string()) {
+      return std::nullopt;
+    }
+    result.push_back(item.get<std::string>());
+  }
+  return result;
+}
+
+auto default_keynav_bindings() -> keynav_binding_map {
+  keynav_binding_map result;
+  for (const auto &binding : keynav::keymap::defaults().bindings()) {
+    result[std::string{keynav::action_id(binding.act)}].push_back(keynav::encode_utf8(binding.keys));
+  }
+  return result;
+}
+
+auto parse_keynav_bindings(const json &object) -> keynav_binding_map {
+  auto result = default_keynav_bindings();
+  const auto it = object.find("bindings");
+  if (it == object.end() || !it->is_object()) {
+    return result;
+  }
+  for (const auto &[id, value] : it->items()) {
+    // Unknown ids are kept (a newer version may know them); invalid known
+    // ones keep their defaults.
+    if (auto sequences = parse_key_sequences(value)) {
+      result[id] = std::move(*sequences);
+    }
+  }
+  return result;
+}
+
+auto parse_keynav_app_rule(const json &value) -> std::optional<keynav_app_rule> {
+  if (!value.is_object()) {
+    return std::nullopt;
+  }
+  keynav_app_rule rule;
+  const auto match = value.find("match");
+  if (match == value.end() || !match->is_string() || match->get<std::string>().empty()) {
+    return std::nullopt;
+  }
+  rule.match = match->get<std::string>();
+  if (const auto mode = value.find("mode"); mode != value.end()) {
+    if (!mode->is_string()) {
+      return std::nullopt;
+    }
+    const auto text = mode->get<std::string>();
+    if (text == "enabled") {
+      rule.mode = keynav_rule_mode::enabled;
+    } else if (text == "passthrough") {
+      rule.mode = keynav_rule_mode::passthrough;
+    } else {
+      return std::nullopt;
+    }
+  }
+  if (const auto url = value.find("urlPattern"); url != value.end() && url->is_string()) {
+    rule.url_pattern = url->get<std::string>();
+  }
+  if (const auto keys = value.find("passKeys"); keys != value.end() && keys->is_string()) {
+    if (keynav::decode_utf8(keys->get<std::string>())) {
+      rule.pass_keys = keys->get<std::string>();
+    }
+  }
+  return rule;
+}
+
+auto parse_keynav(const json &root, const std::filesystem::path &path)
+    -> std::expected<keynav_settings, error> {
+  const auto it = root.find("keyboardNavigation");
+  if (it == root.end()) {
+    return default_keynav_settings();
+  }
+  if (!it->is_object()) {
+    return std::unexpected(make_error(
+        error_code::invalid_schema,
+        path,
+        "invalid object field: keyboardNavigation"));
+  }
+  const json &object = *it;
+  keynav_settings result = default_keynav_settings();
+  read_bool(object, "enabled", result.enabled);
+  if (const auto hints = object.find("hintCharacters");
+      hints != object.end() && hints->is_string() && valid_hint_characters(hints->get<std::string>())) {
+    result.hint_characters = hints->get<std::string>();
+  }
+  if (const auto step = object.find("scrollStep"); step != object.end() && step->is_number()) {
+    const double value = step->get<double>();
+    if (std::isfinite(value)) {
+      result.scroll_step = static_cast<int>(
+          std::clamp(value, static_cast<double>(min_scroll_step), static_cast<double>(max_scroll_step)));
+    }
+  }
+  read_bool(object, "smoothScroll", result.smooth_scroll);
+  read_bool(object, "newTabInBackground", result.new_tab_in_background);
+  read_bool(object, "restoreCursorAfterClick", result.restore_cursor_after_click);
+  read_bool(object, "showModeIndicator", result.show_mode_indicator);
+  if (const auto focus = object.find("uncertainFocus"); focus != object.end() && focus->is_string()) {
+    if (focus->get<std::string>() == "normal") {
+      result.uncertain_focus = keynav_uncertain_focus::normal;
+    }
+  }
+  read_bool(object, "enableChromiumAccessibility", result.enable_chromium_accessibility);
+  result.bindings = parse_keynav_bindings(object);
+  if (const auto rules = object.find("appRules"); rules != object.end() && rules->is_array()) {
+    for (const auto &value : *rules) {
+      if (auto rule = parse_keynav_app_rule(value)) {
+        result.app_rules.push_back(std::move(*rule));
+      }
+    }
+  }
+  return result;
+}
+
 auto parse_document(const json &root, const std::filesystem::path &path)
     -> std::expected<document, error> {
   if (!root.is_object()) {
@@ -334,6 +486,11 @@ auto parse_document(const json &root, const std::filesystem::path &path)
       !status) {
     return std::unexpected(status.error());
   }
+  if (auto keyboard_navigation = parse_keynav(root, path); !keyboard_navigation) {
+    return std::unexpected(keyboard_navigation.error());
+  } else {
+    result.keyboard_navigation = std::move(*keyboard_navigation);
+  }
   return result;
 }
 
@@ -364,6 +521,12 @@ auto resolve_xdg_base() -> std::optional<std::filesystem::path> {
 }
 
 }  // namespace
+
+auto default_keynav_settings() -> keynav_settings {
+  keynav_settings result;
+  result.bindings = default_keynav_bindings();
+  return result;
+}
 
 auto load(const std::filesystem::path &path) -> std::expected<document, error> {
   auto file_contents = read_file(path);

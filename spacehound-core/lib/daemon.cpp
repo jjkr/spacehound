@@ -9,21 +9,25 @@
 
 #include <Carbon/Carbon.h>
 #include <dispatch/source.h>
+#include <pthread.h>
 #include <signal.h>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <condition_variable>
 #include <cctype>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -65,8 +69,31 @@ struct space_bounds final {
   std::int64_t num_spaces = 0;
 };
 
+// The compiled settings, swapped as a whole on reload (main thread) and read
+// by the event tap on the input thread.
+class config_box final {
+ public:
+  void store(detail::runtime_config config) {
+    auto next = std::make_shared<const detail::runtime_config>(std::move(config));
+    const std::lock_guard lock{mutex_};
+    config_ = std::move(next);
+  }
+
+  [[nodiscard]] auto load() const -> std::shared_ptr<const detail::runtime_config> {
+    const std::lock_guard lock{mutex_};
+    return config_;
+  }
+
+ private:
+  mutable std::mutex mutex_;
+  std::shared_ptr<const detail::runtime_config> config_ =
+      std::make_shared<const detail::runtime_config>();
+};
+
 struct runtime_context final {
-  detail::runtime_config config;
+  config_box config;
+  // Input thread only, except the hotkey entry points.
+  keynav::controller keyboard_navigation;
   cg::event_tap_view tap{};
   cg::event_source synthetic_source{};
   // When set, the event tap stays installed but passes every event through
@@ -542,6 +569,16 @@ auto compile_action(
     return result;
   }
 
+  if (action_id == "keynav_toggle") {
+    result.local = detail::local_action::keynav_toggle;
+    return result;
+  }
+
+  if (action_id == "keynav_exit_text_field") {
+    result.local = detail::local_action::keynav_exit_text_field;
+    return result;
+  }
+
   return std::nullopt;
 }
 
@@ -607,11 +644,9 @@ auto compile_fast_swipe_replay(
 }
 
 auto initialize_runtime(
-    const detail::runtime_config &config,
     runtime_context &context,
     cf::retained<CFRunLoopSourceRef> &run_loop_source,
     cg::event_tap &tap) -> bool {
-  context.config = config;
   context.synthetic_source =
       cg::event_source::create(kCGEventSourceStateHIDSystemState);
   if (!context.synthetic_source) {
@@ -622,8 +657,8 @@ auto initialize_runtime(
 
   context.synthetic_source.set_user_data(detail::synthetic_event_marker);
 
-  const auto event_mask =
-      CGEventMaskBit(cg::gesture_event_type) | CGEventMaskBit(kCGEventKeyDown);
+  const auto event_mask = CGEventMaskBit(cg::gesture_event_type) | CGEventMaskBit(kCGEventKeyDown) |
+                          CGEventMaskBit(kCGEventKeyUp);
   tap = cg::event_tap::create(
       kCGHIDEventTap,
       kCGHeadInsertEventTap,
@@ -653,7 +688,7 @@ auto initialize_runtime(
             }
 
             if (type == cg::gesture_event_type) {
-              if (!context->config.fast_swipe || detail::is_synthetic_daemon_event(event)) {
+              if (!context->config.load()->fast_swipe || detail::is_synthetic_daemon_event(event)) {
                 return event_ref;
               }
 
@@ -708,7 +743,7 @@ auto initialize_runtime(
               return nullptr;
             }
 
-            if (type != kCGEventKeyDown) {
+            if (type != kCGEventKeyDown && type != kCGEventKeyUp) {
               return event_ref;
             }
 
@@ -719,16 +754,40 @@ auto initialize_runtime(
               return event_ref;
             }
 
-            for (const auto &hotkey : context->config.active_hotkeys) {
+            const auto config = context->config.load();
+            const auto keyboard_navigation = std::shared_ptr<const keynav::runtime_settings>(
+                config, &config->keyboard_navigation);
+            if (type == kCGEventKeyUp) {
+              return context->keyboard_navigation.on_key_event(event, type, keyboard_navigation)
+                         ? nullptr
+                         : event_ref;
+            }
+
+            for (const auto &hotkey : config->active_hotkeys) {
               if (!hotkey_matches(hotkey, event)) {
                 continue;
               }
 
-              execute_hotkey(hotkey, context->synthetic_source.view());
+              switch (hotkey.local) {
+                case detail::local_action::keynav_toggle:
+                  (void)context->keyboard_navigation.toggle_paused();
+                  break;
+                case detail::local_action::keynav_exit_text_field:
+                  context->keyboard_navigation.exit_text_field();
+                  break;
+                case detail::local_action::none:
+                  execute_hotkey(hotkey, context->synthetic_source.view());
+                  break;
+              }
               return nullptr;
             }
 
-            return event_ref;
+            if (detail::is_synthetic_daemon_event(event)) {
+              return event_ref;
+            }
+            return context->keyboard_navigation.on_key_event(event, type, keyboard_navigation)
+                       ? nullptr
+                       : event_ref;
           },
       &context);
   if (!tap) {
@@ -757,7 +816,52 @@ class runtime::impl final {
   runtime_context context{};
   cg::event_tap tap{};
   cf::retained<CFRunLoopSourceRef> run_loop_source{};
-  cf::view<CFRunLoopRef> run_loop{};
+  // The event tap runs on its own thread so that nothing on the main thread
+  // (AppKit, Settings, actions) can delay or drop keystrokes system-wide.
+  std::thread input_thread;
+  std::atomic<CFRunLoopRef> input_run_loop{nullptr};
+  std::atomic<bool> input_stop_requested{false};
+
+  auto start_input_thread() -> bool {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool started = false;
+    input_stop_requested.store(false);
+    input_thread = std::thread([this, &mutex, &ready, &started] {
+      pthread_setname_np("com.jjkr.spacehound.input");
+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+      CFRunLoopRef loop = CFRunLoopGetCurrent();
+      CFRunLoopAddSource(loop, run_loop_source.get(), kCFRunLoopCommonModes);
+      input_run_loop.store(loop);
+      {
+        const std::lock_guard lock{mutex};
+        started = true;
+      }
+      ready.notify_one();
+      // Bounded runs, so a stop that lands before the loop starts running
+      // (when CFRunLoopStop does nothing) is still seen.
+      while (!input_stop_requested.load()) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, false);
+      }
+      CFRunLoopRemoveSource(loop, run_loop_source.get(), kCFRunLoopCommonModes);
+    });
+    std::unique_lock lock{mutex};
+    ready.wait(lock, [&] { return started; });
+    return true;
+  }
+
+  void stop_input_thread() noexcept {
+    if (!input_thread.joinable()) {
+      return;
+    }
+    input_stop_requested.store(true);
+    if (CFRunLoopRef loop = input_run_loop.load(); loop != nullptr) {
+      CFRunLoopStop(loop);
+      CFRunLoopWakeUp(loop);
+    }
+    input_thread.join();
+    input_run_loop.store(nullptr);
+  }
   ns::workspace workspace{};
   ns::notification_center workspace_notification_center{};
   ns::notification_observer active_space_observer{};
@@ -773,12 +877,26 @@ class runtime::impl final {
   }
 
   auto apply_settings_document(const settings::document &document) -> void {
-    context.config = detail::compile_runtime_config(document);
+    auto config = detail::compile_runtime_config(document);
     os_log_info(diagnostics::settings_log(),
                 "Runtime settings compiled (active-hotkeys=%{public}lu inert-actions=%{public}lu)",
-                static_cast<unsigned long>(context.config.active_hotkeys.size()),
-                static_cast<unsigned long>(context.config.inert_action_ids.size()));
-    log_inert_actions(context.config);
+                static_cast<unsigned long>(config.active_hotkeys.size()),
+                static_cast<unsigned long>(config.inert_action_ids.size()));
+    log_inert_actions(config);
+    os_log_info(diagnostics::keyboard_navigation_log(),
+                "Keyboard navigation settings compiled (enabled=%{public}d bindings=%{public}lu "
+                "rejected=%{public}lu app-rules=%{public}lu)",
+                config.keyboard_navigation.enabled ? 1 : 0,
+                static_cast<unsigned long>(config.keyboard_navigation.keys.bindings().size()),
+                static_cast<unsigned long>(config.rejected_bindings.size()),
+                static_cast<unsigned long>(config.keyboard_navigation.user_rules.size()));
+    for (const auto &rejected : config.rejected_bindings) {
+      // The action and the reason only: never the keys.
+      os_log_error(diagnostics::keyboard_navigation_log(),
+                   "Key binding ignored (action=%{public}s reason=%{public}s)",
+                   rejected.action_id.c_str(), rejected.reason.c_str());
+    }
+    context.config.store(std::move(config));
   }
 
   auto register_active_space_observer() -> bool {
@@ -847,8 +965,16 @@ auto compile_runtime_config(const settings::document &document) -> runtime_confi
   runtime_config config;
   config.fast_swipe = document.fast_swipe;
 
+  config.keyboard_navigation =
+      keynav::compile_settings(document.keyboard_navigation, &config.rejected_bindings);
+
   for (const auto &[action_id, hotkey] : document.hotkeys) {
     if (!hotkey.has_value() || !hotkey->enabled) {
+      continue;
+    }
+    // Keyboard-navigation hotkeys only exist while the feature is on, so
+    // their keys type normally (⌥V is √) for everyone else.
+    if (action_id.starts_with("keynav_") && !document.keyboard_navigation.enabled) {
       continue;
     }
 
@@ -947,8 +1073,7 @@ auto runtime::start(const options &options) -> std::expected<void, error> {
   started->options = options;
   started->settings_path = *settings_path;
   started->apply_settings_document(*settings_document);
-  if (!initialize_runtime(
-          started->context.config, started->context, started->run_loop_source, started->tap)) {
+  if (!initialize_runtime(started->context, started->run_loop_source, started->tap)) {
     return std::unexpected(
         runtime_error("Failed to initialize the SpaceHound daemon runtime."));
   }
@@ -959,11 +1084,7 @@ auto runtime::start(const options &options) -> std::expected<void, error> {
         runtime_error("Failed to register the active Space observer."));
   }
 
-  started->run_loop = cf::current_run_loop();
-  cf::add_source(
-      started->run_loop,
-      cf::view<CFRunLoopSourceRef>{started->run_loop_source.get()},
-      cf::string_view{kCFRunLoopCommonModes});
+  started->start_input_thread();
   started->tap.enable(true);
   started->notify_active_space_change(true);
 
@@ -977,15 +1098,10 @@ void runtime::stop() noexcept {
   }
 
   impl_->tap.enable(false);
+  impl_->stop_input_thread();
   impl_->active_space_observer = {};
   impl_->workspace_notification_center = {};
   impl_->workspace = {};
-
-  if (impl_->run_loop && impl_->run_loop_source) {
-    CFRunLoopRemoveSource(
-        impl_->run_loop.get(), impl_->run_loop_source.get(), kCFRunLoopCommonModes);
-    CFRunLoopWakeUp(impl_->run_loop.get());
-  }
 
   impl_.reset();
 }

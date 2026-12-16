@@ -135,6 +135,17 @@ target_link_libraries(
 )
 
 spacehound_add_gtest(
+  spacehound_keynav_tests
+  unit
+  keynav_tests.cpp
+)
+target_link_libraries(
+  spacehound_keynav_tests
+  PRIVATE
+    spacehound::core
+)
+
+spacehound_add_gtest(
   spacehound_control_tests
   unit
   control_tests.cpp
@@ -200,7 +211,7 @@ if(SPACEHOUND_ENABLE_COVERAGE)
       -DCTEST_COMMAND=${CMAKE_CTEST_COMMAND}
       -DLLVM_PROFDATA=${SPACEHOUND_LLVM_PROFDATA}
       -DLLVM_COV=${SPACEHOUND_LLVM_COV}
-      "-DCOVERAGE_OBJECTS=$<TARGET_FILE:spacehound_library_tests>;$<TARGET_FILE:spacehound_ax_tests>;$<TARGET_FILE:spacehound_cgs_tests>;$<TARGET_FILE:spacehound_cf_tests>;$<TARGET_FILE:spacehound_cg_tests>;$<TARGET_FILE:spacehound_gesture_tests>;$<TARGET_FILE:spacehound_dispatch_tests>;$<TARGET_FILE:spacehound_ns_tests>;$<TARGET_FILE:spacehound_settings_tests>;$<TARGET_FILE:spacehound_control_tests>"
+      "-DCOVERAGE_OBJECTS=$<TARGET_FILE:spacehound_library_tests>;$<TARGET_FILE:spacehound_ax_tests>;$<TARGET_FILE:spacehound_cgs_tests>;$<TARGET_FILE:spacehound_cf_tests>;$<TARGET_FILE:spacehound_cg_tests>;$<TARGET_FILE:spacehound_gesture_tests>;$<TARGET_FILE:spacehound_dispatch_tests>;$<TARGET_FILE:spacehound_ns_tests>;$<TARGET_FILE:spacehound_settings_tests>;$<TARGET_FILE:spacehound_control_tests>;$<TARGET_FILE:spacehound_keynav_tests>"
       -P
       "${PROJECT_SOURCE_DIR}/cmake/RunCoverage.cmake"
     DEPENDS
@@ -215,6 +226,7 @@ if(SPACEHOUND_ENABLE_COVERAGE)
       spacehound_settings_tests
       spacehound_control_tests
       spacehound_daemon_tests
+      spacehound_keynav_tests
     USES_TERMINAL
     VERBATIM
   )

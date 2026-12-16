@@ -164,6 +164,9 @@ The probe set `AXFocused` on each fixture element, waited for
   `kAXErrorCannotComplete` after 26.2 ms with a 25 ms timeout, and after
   250.1 ms with a 250 ms timeout. Timeouts are honored precisely.
 - **Not tested**: Spotlight, Raycast and the out-of-process Save panel.
+- **The hung app here was not the focused one.** The Phase 1 follow-up below
+  shows that a timeout can't bound the system-wide read when the *focused*
+  app hangs, which changed the design.
 
 Because notifications can lag a keystroke by up to ~50 ms, and a synchronous
 check costs ~0.2 ms, the tap should **classify synchronously on every key it
@@ -234,13 +237,92 @@ TextEdit fixture. Your real input passed through untouched.
   `AXFrontmost` rather than `NSRunningApplication activate`.
   `AXManualAccessibility` stays on in Obsidian until it quits.
 
+## Phase 1 follow-ups
+
+Found while building Phase 1, with two new probe commands: `swhang` and
+`runtime` (with `fixture`).
+
+### The system-wide read when the focused app hangs
+
+`hang 25 PIDFILE --window` opens a window with a text field, takes keyboard
+focus, then blocks its main thread. `swhang` then reads focus three ways:
+
+| Read | Result |
+| --- | --- |
+| System-wide `AXFocusedApplication` | `kAXErrorCannotComplete` after **1,512 ms** |
+| System-wide `AXFocusedUIElement` | `kAXErrorCannotComplete` after **1,501 ms** |
+| The hung app's element, 25 ms element timeout | `kAXErrorCannotComplete` after 26 ms |
+
+- A timeout set on the system-wide element is the **process-wide** default
+  for every AX call, which would cut short every existing AX call in
+  SpaceHound. It can't be set per element there.
+- Reading through the frontmost app instead loses the system-wide element's
+  main advantage: it follows panels that take keys without activating their
+  app (Spotlight, Raycast, open and save panels).
+- **Decision:** the read stays system-wide but runs on a private serial queue.
+  The tap waits for it at most 25 ms. While the queue is still stuck on the
+  hung app, later reads return `busy` at once, and after a timeout keys skip
+  the read for 3 s. A hung app costs one keystroke at most 25 ms. Keys whose
+  focus is unknown follow `uncertainFocus` (pass through by default).
+
+### The first system-wide call in a process fails
+
+In a fresh process, the first system-wide read fails at once with
+`kAXErrorCannotComplete` (-25204), whatever app is in front. Later reads
+succeed (the first took 9.7 ms, then ~0.1 ms). The focus reader makes one
+read when it starts so that no key pays for this.
+
+### AX calls on our own elements run in-process
+
+An AX call on an element of the calling process doesn't go through IPC. It
+runs AppKit code on the calling thread. During the first `runtime` run, the
+focus queue set `AXFocused` inside the probe's own window from a background
+thread. That left the window's lock held, and the main thread deadlocked on it
+in `-[NSWindow _realMakeFirstResponder:]`. SpaceHound would hit this whenever
+its own Settings window had focus.
+
+- **Decision:** the focus reader never reads SpaceHound's own UI. While
+  SpaceHound is the active app (or the focused element is ours), keys pass
+  through: its windows get every key. The live check now drives a window in a
+  separate `fixture` process.
+- `runtime_check` arms a 120 s watchdog that exits the process, so a hang
+  can't leave a key-swallowing tap installed.
+
+### Live runtime check
+
+`runtime` starts the real `daemon::runtime` from a scratch settings file:
+Keyboard Navigation on, every other hotkey null so a running SpaceHound
+doesn't double-fire. It then posts synthetic keys at the HID tap, and a
+listen-only session tap records which ones got through. All 27 checks pass:
+
+- `j`, held `j` (autorepeat), `gg`, and `G` are swallowed, down and up, on a
+  table.
+- `x`, ⌘J, and ⌃J pass. A `g` followed by `x` drops the `g` and passes the `x`.
+- In a text field, `j` and `f` type.
+- `i` enters insert mode (`j` passes) and `Esc` leaves it. A bare `Esc` in
+  normal mode passes.
+- ⌥V pauses and resumes. ⌥⎋ moves focus from the text field to the table.
+- A passthrough app rule passes `j`; a `passKeys` rule passes `k` and still
+  swallows `j`.
+- Focus reads, end to end on the queue (system-wide read, three attributes,
+  and the menu window-list check): p50 1.4 ms, max 1.6 ms. No timeouts.
+
+Notes for synthetic-key tests:
+
+- Post `flagsChanged` events around modifier chords. Without them, the window
+  server keeps ⌃/⌥ set on the next key.
+- Set the character string with `CGEventKeyboardSetUnicodeString`. A synthetic
+  event's characters are fixed when it is created, so setting ⇧ in its flags
+  afterwards still types `g`.
+
 ## Still to verify (moved into later phases)
 
 | Item | Phase |
 | --- | --- |
-| Existing hotkeys and fast swipe on the background-thread tap in the daemon | 1 |
-| System-wide focus in Spotlight, Raycast and the Save panel | 1 |
-| Non-US and non-Latin layouts through `CGEventKeyboardGetUnicodeString` | 1 |
+| Fast swipe on the input-thread tap (needs a real trackpad). Hotkey matching there is verified by the keynav hotkeys | 2 |
+| System-wide focus in Spotlight, Raycast and the Save panel (`runtime --spotlight` is ready, not yet run) | 2 |
+| Non-US and non-Latin layouts through `CGEventKeyboardGetUnicodeString` | 2 |
+| SpaceHound's own non-activating panels with key focus (the system-wide read itself may run in-process) | 3 |
 | Nested scroll boxes in Safari and Firefox | 2 |
 | `AXPress` on Chrome web links that advertise no action; ⌘-click for `F` | 3 |
 | Obsidian's focusable `AXGroup`s as hint targets (visual check) | 3 |

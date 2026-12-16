@@ -375,8 +375,9 @@ Three principles drive the design:
 | **Main thread** | Overlay windows, HUD, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
 
 Moving the tap means `runtime_context::config` is read on the input thread and
-written by `reload_settings` on main. Replace it with an
-`std::atomic<std::shared_ptr<const runtime_config>>` and swap it on reload.
+written by `reload_settings` on main. It is a `shared_ptr<const runtime_config>`
+swapped whole on reload (behind a small mutex: libc++ has no
+`atomic<shared_ptr>`). The tap loads it once per event. *(Done in Phase 1.)*
 
 ### 4.2 Per-key decision (input thread)
 
@@ -404,35 +405,38 @@ animation runs.
 `key_input.character` comes from `CGEventKeyboardGetUnicodeString`, which
 honors the current layout and Shift. Events with ⌘/⌃/⌥ never match bindings.
 
-### 4.3 Focus snapshot
+### 4.3 Focus reads
 
-```cpp
-struct focus_snapshot {
-  pid_t pid;                       // owner of the system-wide focused element
-  std::string bundle_id;
-  focus_kind kind;                 // text_input | non_text | menu_open | unknown
-  app_rule_result rule;            // enabled | passthrough, pass_keys (resolved incl. URL rules)
-  bool stale;                      // set by mouse-down / app activation until reclassified
-  std::uint64_t generation;
-};
-```
+**Revised in Phase 1** ([findings](keyboard-navigation-spikes.md#phase-1-follow-ups)).
+For every key the engine *might* swallow, the input thread reads the focus
+afresh. Those are bound keys with no ⌘/⌃/⌥, a key that continues a pending
+sequence, or `Esc` in explicit insert. Other keys never pay for it. Phase 0
+showed that focus notifications can lag a keystroke by ~50 ms, so a cached
+snapshot alone can't decide.
 
-**Revised after Phase 0** ([spike results](keyboard-navigation-spikes.md#spike-3-focus-notifications-and-classification)).
-Focus notifications can lag a keystroke by up to ~50 ms, while a synchronous
-check costs ~0.2 ms (p95 ≤ 0.54 ms). So for every key the engine *might*
-swallow (a bound key with no ⌘/⌃/⌥, outside hint mode), the input thread
-**classifies synchronously**: it reads the system-wide `AXFocusedUIElement`
-and a few attributes, with `AXUIElementSetMessagingTimeout` of **25 ms** on a
-dedicated system-wide element. Keys that can't be swallowed never pay this
-cost.
+The read uses the **system-wide** `AXFocusedUIElement`, which follows
+Spotlight, Raycast and open/save panels. It can't be bounded where it's made:
+with the focused app hung it blocks ~1.5 s, and a timeout on the system-wide
+element is the process-wide default for every AX call. So:
 
-The snapshot is still published by the AX thread with an atomic `shared_ptr`
-swap. It carries what a single focus read can't: menu-open state, the
-resolved app rule (including the browser URL), and a **circuit breaker**. If a
-synchronous check for a pid times out, the snapshot marks that pid
-`unresponsive` for a few seconds, and its keys use the `uncertainFocus` policy
-(pass through by default) without querying. A hung app therefore delays at
-most one keystroke, by at most 25 ms.
+- The read runs on a private serial queue (`QOS_CLASS_USER_INTERACTIVE`). The
+  tap waits **at most 25 ms** for the answer.
+- While an earlier read is still blocked, reads return `busy` at once.
+- After a timeout, keys skip the read for 3 s (the circuit breaker).
+- An unanswered key follows `uncertainFocus`, which passes it through by
+  default. A hung app costs one keystroke at most 25 ms.
+
+One read covers the element's pid, `AXRole`, `AXSubrole`, and
+`AXEditableAncestor` (one `AXUIElementCopyMultipleAttributeValues`). It also
+covers the app's bundle id (cached per pid) and an open-menu check: any window
+at the pop-up menu level. It takes ~1.4 ms end to end. The read never touches
+SpaceHound's own UI: AX calls on our own elements run AppKit on the calling
+thread. While SpaceHound is active, keys pass through.
+
+A snapshot published by an AX thread with `AXObserver`s is still planned for
+what a single read can't cover: the browser URL for `urlPattern` rules
+(§5.3), and menus. Phase 1 resolves app rules by bundle id only, so URL rules
+don't match yet.
 
 ---
 
@@ -734,7 +738,31 @@ phase. The original plan:
 under the §6.1 budgets on the test matrix (or a revised budget and UX, such as
 a "collecting…" indicator), and confirmed menu hinting.
 
-### Phase 1: Foundations
+### Phase 1: Foundations — ✅ done
+
+Status:
+
+- **Done:** settings (core) and schema docs; the input thread with the config
+  swap and `keyUp` in the mask; the focus reader (§4.3); app rules; the
+  engine and keymap; hotkeys; logging. Verified by 27 + 16 + 3 new unit
+  tests and a live check that drives the real runtime with synthetic keys
+  ([results](keyboard-navigation-spikes.md#live-runtime-check)).
+- **Changed:**
+  - The engine keeps the swallowed-key set itself (`held_`), with the action
+    each key ran, so a key-up can end a held scroll.
+  - The keynav hotkeys only exist while `keyboardNavigation.enabled` is true,
+    so ⌥V still types √ for everyone else.
+  - `keynav_exit_text_field` focuses the page's `AXWebArea`, or else the
+    window's largest table, outline, list, browser, or collection.
+- **Deferred:**
+  - **AX thread with `AXObserver`s** (to Phase 2, where scrolling needs a
+    target cache). The focus reader's queue is the AX work queue for now.
+  - **Browser URL** for `urlPattern` rules (Phase 2).
+  - **Listen-only mouse tap**, which marks focus stale (Phase 3, with hints).
+  - **App settings UI** for `keyboardNavigation` (Phase 5). The Settings
+    window rebuilds the document from its controls, so `SHSettingsStore`
+    leaves the object alone, and saving preserves it. The app gained the
+    hotkey rows and a log category.
 
 | Area | Work |
 | --- | --- |
@@ -751,7 +779,8 @@ a "collecting…" indicator), and confirmed menu hinting.
 | Logging | New `keyboard-navigation` category in `SHLogging` and `internal/logging.hpp`. **Never log typed characters, element titles, labels, or URLs**: only modes, counts, timings, and error codes |
 
 Deliverable: modes switch correctly (verified by tests and debug logging), and
-nothing visible changes yet.
+nothing visible changes yet. Bound keys are swallowed but their commands only
+log until Phase 2.
 
 ### Phase 2: Scrolling
 

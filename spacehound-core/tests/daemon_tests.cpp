@@ -229,4 +229,89 @@ TEST(daemon_tests, runtime_reports_not_running_before_start) {
   EXPECT_FALSE(runtime.running());
 }
 
+TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enabled) {
+  settings::document document;
+  document.hotkeys["keynav_toggle"] = settings::hotkey_setting{
+      .key = "v",
+      .modifiers = {"option"},
+      .enabled = true,
+  };
+  document.hotkeys["keynav_exit_text_field"] = settings::hotkey_setting{
+      .key = "escape",
+      .modifiers = {"option"},
+      .enabled = true,
+  };
+
+  const auto disabled = detail::compile_runtime_config(document);
+  EXPECT_TRUE(disabled.active_hotkeys.empty());
+  EXPECT_TRUE(disabled.inert_action_ids.empty());
+  EXPECT_FALSE(disabled.keyboard_navigation.enabled);
+
+  document.keyboard_navigation.enabled = true;
+  const auto enabled = detail::compile_runtime_config(document);
+  ASSERT_EQ(enabled.active_hotkeys.size(), 2U);
+  EXPECT_EQ(enabled.active_hotkeys[0].action_id, "keynav_exit_text_field");
+  EXPECT_EQ(enabled.active_hotkeys[0].local, detail::local_action::keynav_exit_text_field);
+  EXPECT_EQ(enabled.active_hotkeys[0].key_code, kVK_Escape);
+  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_toggle);
+  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_V);
+  EXPECT_TRUE(enabled.keyboard_navigation.enabled);
+  EXPECT_EQ(enabled.keyboard_navigation.keys, spacehound::keynav::keymap::defaults());
+}
+
+TEST(daemon_tests, keynav_settings_compile_bindings_rules_and_policy) {
+  namespace keynav = spacehound::keynav;
+  settings::keynav_settings source = settings::default_keynav_settings();
+  source.enabled = true;
+  source.uncertain_focus = settings::keynav_uncertain_focus::normal;
+  source.bindings["scroll_down"] = {"j", "n"};
+  source.bindings["scroll_up"] = {"g"};        // prefix of scroll_to_top's gg, declared later
+  source.bindings["link_hints"] = {};          // unbound
+  source.bindings["future_action"] = {"z"};    // unknown: ignored
+  source.app_rules.push_back(settings::keynav_app_rule{
+      .match = "com.apple.mail",
+      .mode = settings::keynav_rule_mode::passthrough,
+      .pass_keys = "jk",
+  });
+
+  std::vector<keynav::rejected_binding> rejected;
+  const auto compiled = keynav::compile_settings(source, &rejected);
+
+  EXPECT_TRUE(compiled.enabled);
+  EXPECT_EQ(compiled.policy, keynav::uncertain_policy::normal);
+  EXPECT_EQ(compiled.keys.lookup(U"n").act, keynav::action::scroll_down);
+  EXPECT_EQ(compiled.keys.lookup(U"g").act, keynav::action::scroll_up);
+  EXPECT_EQ(compiled.keys.lookup(U"gg").kind, keynav::match_kind::none);
+  EXPECT_EQ(compiled.keys.lookup(U"f").kind, keynav::match_kind::none);
+  EXPECT_EQ(compiled.keys.lookup(U"z").kind, keynav::match_kind::none);
+  ASSERT_EQ(rejected.size(), 1U);
+  EXPECT_EQ(rejected[0].action_id, "scroll_to_top");
+  ASSERT_EQ(compiled.user_rules.size(), 1U);
+  EXPECT_EQ(compiled.user_rules[0].mode, keynav::app_mode::passthrough);
+  EXPECT_EQ(compiled.user_rules[0].pass_keys, U"jk");
+}
+
+TEST(daemon_tests, key_events_decode_flags_and_characters) {
+  namespace keynav = spacehound::keynav;
+  const std::u16string typed_j = u"j";
+  const auto plain = keynav::make_key_event(true, kVK_ANSI_J, 0, false, typed_j);
+  EXPECT_EQ(plain.character, U'j');
+  EXPECT_FALSE(plain.command || plain.control || plain.option || plain.shift);
+
+  const std::u16string typed_g = u"G";
+  const auto shifted = keynav::make_key_event(
+      true, kVK_ANSI_G, kCGEventFlagMaskShift | kCGEventFlagMaskCommand, true, typed_g);
+  EXPECT_EQ(shifted.character, U'G');
+  EXPECT_TRUE(shifted.shift);
+  EXPECT_TRUE(shifted.command);
+  EXPECT_TRUE(shifted.autorepeat);
+
+  const std::u16string pair = u"\U0001F600";
+  EXPECT_EQ(keynav::make_key_event(true, 0, 0, false, pair).character, U'\U0001F600');
+  const std::u16string lone = u"\xD83D";
+  EXPECT_EQ(keynav::make_key_event(true, 0, 0, false, lone).character, 0U);
+  EXPECT_EQ(keynav::make_key_event(true, 0, 0, false, u"").character, 0U);
+  EXPECT_EQ(keynav::make_key_event(true, 0, 0, false, u"ab").character, 0U);
+}
+
 }  // namespace

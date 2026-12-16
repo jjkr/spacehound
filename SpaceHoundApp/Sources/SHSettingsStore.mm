@@ -53,6 +53,8 @@ constexpr known_hotkey_metadata known_hotkeys[] = {
     {"window_focus_prev", "Window Focus", "Focus Previous Window"},
     {"mission_control_toggle", "System", "Toggle Mission Control"},
     {"expose_toggle", "System", "Toggle App Expose"},
+    {"keynav_toggle", "Keyboard Navigation", "Pause or Resume Keyboard Navigation"},
+    {"keynav_exit_text_field", "Keyboard Navigation", "Leave Text Field"},
 };
 
 auto make_error(NSInteger code, NSString *description) -> NSError * {

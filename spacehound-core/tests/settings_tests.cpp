@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <spacehound/settings.hpp>
 
@@ -195,6 +196,143 @@ TEST(settings_tests, missing_optional_booleans_use_compatibility_defaults) {
   EXPECT_TRUE(loaded->fast_swipe);
   EXPECT_TRUE(loaded->workspace_targets_focused_display);
   EXPECT_TRUE(loaded->move_cursor_to_target_display);
+}
+
+TEST(settings_tests, missing_keyboard_navigation_uses_defaults) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(
+      path,
+      R"json({
+        "version": "1.0",
+        "workspaceWrap": false,
+        "displayWrap": true,
+        "hotkeys": {}
+      })json");
+
+  const auto loaded = settings::load(path);
+  ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+  const auto &keynav = loaded->keyboard_navigation;
+  EXPECT_EQ(keynav, settings::default_keynav_settings());
+  EXPECT_FALSE(keynav.enabled);
+  EXPECT_EQ(keynav.hint_characters, "sadfjklewcmpgh");
+  EXPECT_EQ(keynav.scroll_step, 60);
+  EXPECT_EQ(keynav.uncertain_focus, settings::keynav_uncertain_focus::passthrough);
+  EXPECT_EQ(keynav.bindings.size(), 11U);
+  EXPECT_EQ(keynav.bindings.at("scroll_to_top"), std::vector<std::string>{"gg"});
+  EXPECT_TRUE(keynav.app_rules.empty());
+}
+
+TEST(settings_tests, keyboard_navigation_fields_are_parsed) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(
+      path,
+      R"json({
+        "version": "1.0",
+        "workspaceWrap": false,
+        "displayWrap": true,
+        "hotkeys": {},
+        "keyboardNavigation": {
+          "enabled": true,
+          "hintCharacters": "asdf",
+          "scrollStep": 120,
+          "smoothScroll": false,
+          "newTabInBackground": false,
+          "restoreCursorAfterClick": false,
+          "showModeIndicator": false,
+          "uncertainFocus": "normal",
+          "enableChromiumAccessibility": false,
+          "bindings": {
+            "scroll_down": ["j", "n"],
+            "link_hints": [],
+            "future_action": ["zz"]
+          },
+          "appRules": [
+            { "match": "com.apple.mail", "mode": "enabled", "passKeys": "jk" },
+            { "match": "com.google.Chrome", "urlPattern": "https://mail.google.com/*", "mode": "passthrough" }
+          ]
+        }
+      })json");
+
+  const auto loaded = settings::load(path);
+  ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+  const auto &keynav = loaded->keyboard_navigation;
+  EXPECT_TRUE(keynav.enabled);
+  EXPECT_EQ(keynav.hint_characters, "asdf");
+  EXPECT_EQ(keynav.scroll_step, 120);
+  EXPECT_FALSE(keynav.smooth_scroll);
+  EXPECT_FALSE(keynav.new_tab_in_background);
+  EXPECT_FALSE(keynav.restore_cursor_after_click);
+  EXPECT_FALSE(keynav.show_mode_indicator);
+  EXPECT_EQ(keynav.uncertain_focus, settings::keynav_uncertain_focus::normal);
+  EXPECT_FALSE(keynav.enable_chromium_accessibility);
+  EXPECT_EQ(keynav.bindings.at("scroll_down"), (std::vector<std::string>{"j", "n"}));
+  EXPECT_TRUE(keynav.bindings.at("link_hints").empty());
+  EXPECT_EQ(keynav.bindings.at("future_action"), std::vector<std::string>{"zz"});
+  EXPECT_EQ(keynav.bindings.at("scroll_up"), std::vector<std::string>{"k"});
+  ASSERT_EQ(keynav.app_rules.size(), 2U);
+  EXPECT_EQ(keynav.app_rules[0].match, "com.apple.mail");
+  EXPECT_EQ(keynav.app_rules[0].pass_keys, "jk");
+  EXPECT_EQ(keynav.app_rules[1].url_pattern, "https://mail.google.com/*");
+  EXPECT_EQ(keynav.app_rules[1].mode, settings::keynav_rule_mode::passthrough);
+}
+
+TEST(settings_tests, invalid_keyboard_navigation_fields_fall_back_to_defaults) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(
+      path,
+      R"json({
+        "version": "1.0",
+        "workspaceWrap": false,
+        "displayWrap": true,
+        "hotkeys": {},
+        "keyboardNavigation": {
+          "enabled": "yes",
+          "hintCharacters": "aab",
+          "scrollStep": 9000,
+          "uncertainFocus": "sometimes",
+          "bindings": { "scroll_down": "j", "scroll_up": [1] },
+          "appRules": [
+            42,
+            { "mode": "passthrough" },
+            { "match": "com.example.App", "mode": "sideways" },
+            { "match": "com.example.Ok" }
+          ]
+        }
+      })json");
+
+  const auto loaded = settings::load(path);
+  ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+  const auto &keynav = loaded->keyboard_navigation;
+  EXPECT_FALSE(keynav.enabled);
+  EXPECT_EQ(keynav.hint_characters, "sadfjklewcmpgh");
+  EXPECT_EQ(keynav.scroll_step, 400);
+  EXPECT_EQ(keynav.uncertain_focus, settings::keynav_uncertain_focus::passthrough);
+  EXPECT_EQ(keynav.bindings.at("scroll_down"), std::vector<std::string>{"j"});
+  EXPECT_EQ(keynav.bindings.at("scroll_up"), std::vector<std::string>{"k"});
+  ASSERT_EQ(keynav.app_rules.size(), 1U);
+  EXPECT_EQ(keynav.app_rules[0].match, "com.example.Ok");
+  EXPECT_EQ(keynav.app_rules[0].mode, settings::keynav_rule_mode::enabled);
+}
+
+TEST(settings_tests, keyboard_navigation_must_be_an_object) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(
+      path,
+      R"json({
+        "version": "1.0",
+        "workspaceWrap": false,
+        "displayWrap": true,
+        "hotkeys": {},
+        "keyboardNavigation": true
+      })json");
+
+  const auto loaded = settings::load(path);
+  ASSERT_FALSE(loaded.has_value());
+  EXPECT_EQ(loaded.error().code, settings::error_code::invalid_schema);
 }
 
 TEST(settings_tests, missing_known_hotkeys_are_backfilled_from_defaults) {

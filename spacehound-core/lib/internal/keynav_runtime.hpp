@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Joe Kramer
+// SPDX-License-Identifier: Apache-2.0
+
+// Keyboard navigation inside the daemon: compiled settings, the focus reader,
+// and the per-key controller the event tap calls on the input thread.
+
+#pragma once
+
+#include <ApplicationServices/ApplicationServices.h>
+#include <dispatch/dispatch.h>
+#include <sys/types.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <spacehound/cg.hpp>
+#include <spacehound/keynav.hpp>
+#include <spacehound/settings.hpp>
+
+namespace spacehound::keynav {
+
+// The keyboardNavigation settings, ready for the input thread.
+struct runtime_settings final {
+  bool enabled = false;
+  keymap keys;
+  std::vector<app_rule> user_rules;
+  uncertain_policy policy = uncertain_policy::passthrough;
+  int scroll_step = settings::default_scroll_step;
+
+  [[nodiscard]] auto operator==(const runtime_settings &) const -> bool = default;
+};
+
+[[nodiscard]] auto compile_settings(const settings::keynav_settings &source,
+                                    std::vector<rejected_binding> *rejected = nullptr)
+    -> runtime_settings;
+
+// What a key event means, from its modifier flags and typed character.
+[[nodiscard]] auto make_key_event(bool down,
+                                  std::uint16_t key_code,
+                                  CGEventFlags flags,
+                                  bool autorepeat,
+                                  std::u16string_view typed) -> key_event;
+
+// ---------------------------------------------------------------------------
+// Focus reader
+//
+// Reads the system-wide focused element on a private serial queue and waits
+// for the answer for at most a deadline. The system-wide element follows
+// out-of-process panels (Spotlight, Raycast, open/save panels), but a call to
+// it blocks for ~1.5 s when the focused app hangs, and a per-element timeout
+// cannot be set on it without changing every AX call in the process. Waiting
+// off-thread bounds the cost to one deadline; while the queue is still stuck
+// on the hung app, later reads return `busy` at once.
+
+struct focus_read final {
+  enum class status {
+    ok,
+    failed,    // the element could not be read (no focus, no AX tree, error)
+    timeout,   // no answer within the deadline
+    busy,      // an earlier read is still blocked
+  };
+
+  status result = status::failed;
+  pid_t pid = 0;
+  std::string bundle_id;
+  focus_attributes attributes;
+  bool menu_open = false;
+  // SpaceHound itself is active. Its own elements are never read: an AX call
+  // on an element of the calling process runs AppKit on the calling thread.
+  bool own_process = false;
+  AXError error = kAXErrorSuccess;
+  double elapsed_ms = 0.0;
+};
+
+[[nodiscard]] auto focus_read_status_name(focus_read::status value) noexcept -> std::string_view;
+
+class focus_reader final {
+ public:
+  focus_reader();
+  ~focus_reader();
+  focus_reader(const focus_reader &) = delete;
+  auto operator=(const focus_reader &) -> focus_reader & = delete;
+
+  // Input thread only.
+  [[nodiscard]] auto read(std::chrono::milliseconds deadline) -> focus_read;
+
+  // Runs `job` on the reader's queue (where AX work for keyboard navigation
+  // happens), after any read in flight.
+  void async(void (*job)(void *), void *context) const;
+
+ private:
+  struct shared_state;
+  std::shared_ptr<shared_state> state_;
+};
+
+// ---------------------------------------------------------------------------
+// Controller: the per-key entry point (input thread).
+
+class controller final {
+ public:
+  controller();
+
+  // Returns true when the event must be swallowed. `settings` is the current
+  // compiled settings; a change of object resets transient state.
+  auto on_key_event(cg::event_view event,
+                    CGEventType type,
+                    const std::shared_ptr<const runtime_settings> &settings) -> bool;
+
+  // Pauses or resumes keyboard navigation (the keynav_toggle hotkey). Any thread.
+  auto toggle_paused() -> bool;
+
+  // The keynav_exit_text_field hotkey. Any thread.
+  void exit_text_field();
+
+ private:
+  void sync_state(const std::shared_ptr<const runtime_settings> &settings);
+  auto focus_for(const runtime_settings &settings) -> focus_context;
+
+  engine engine_;
+  focus_reader reader_;
+  std::atomic<bool> paused_{false};
+  bool paused_seen_ = false;
+  std::shared_ptr<const runtime_settings> settings_seen_;
+  mode last_mode_ = mode::off;
+  // Circuit breaker: after a timeout, keys pass for a while without reading.
+  std::chrono::steady_clock::time_point backoff_until_{};
+};
+
+}  // namespace spacehound::keynav

@@ -18,6 +18,7 @@ static const char *const SHLoggingSubsystem = "com.jjkr.spacehound";
 SH_DEFINE_LOG_CATEGORY(SHLogLifecycle, "lifecycle")
 SH_DEFINE_LOG_CATEGORY(SHLogPermissions, "permissions")
 SH_DEFINE_LOG_CATEGORY(SHLogNavigation, "navigation")
+SH_DEFINE_LOG_CATEGORY(SHLogKeyboardNavigation, "keyboard-navigation")
 SH_DEFINE_LOG_CATEGORY(SHLogSettings, "settings")
 SH_DEFINE_LOG_CATEGORY(SHLogUpdates, "updates")
 SH_DEFINE_LOG_CATEGORY(SHLogLoginItem, "login-item")

@@ -58,7 +58,10 @@ it is launched outside the app.
   },
   "fastSwipe": true,
   "workspaceTargetsFocusedDisplay": true,
-  "moveCursorToTargetDisplay": true
+  "moveCursorToTargetDisplay": true,
+  "keyboardNavigation": {
+    "enabled": false
+  }
 }
 ```
 
@@ -152,6 +155,72 @@ is and the target display is activated by focusing its frontmost window. If the
 target display has no windows, it is activated with a synthetic click on the
 centre of its menu bar; the cursor is warped there and back within a few
 milliseconds, below a single frame, so it does not visibly move.
+
+### `keyboardNavigation`
+
+- type: object
+- required: no (readers use the defaults below when absent)
+
+Settings for Keyboard Navigation (Vimium-style keys across macOS; see
+`docs/keyboard-navigation.md` at the repository root). Unlike the rest of the
+document, this object is read leniently: a missing or invalid field takes its
+default, an invalid binding list keeps the action's default, and an invalid app
+rule is dropped. Only a `keyboardNavigation` value that is not an object makes
+the document invalid.
+
+```json
+"keyboardNavigation": {
+  "enabled": false,
+  "hintCharacters": "sadfjklewcmpgh",
+  "scrollStep": 60,
+  "smoothScroll": true,
+  "newTabInBackground": true,
+  "restoreCursorAfterClick": true,
+  "showModeIndicator": true,
+  "uncertainFocus": "passthrough",
+  "enableChromiumAccessibility": true,
+  "bindings": {
+    "scroll_down": ["j"],
+    "scroll_up": ["k"],
+    "scroll_left": ["h"],
+    "scroll_right": ["l"],
+    "scroll_half_page_down": ["d"],
+    "scroll_half_page_up": ["u"],
+    "scroll_to_top": ["gg"],
+    "scroll_to_bottom": ["G"],
+    "link_hints": ["f"],
+    "link_hints_new_tab": ["F"],
+    "enter_insert_mode": ["i"]
+  },
+  "appRules": [
+    { "match": "com.apple.mail", "mode": "enabled", "passKeys": "jk" },
+    { "match": "com.google.Chrome", "urlPattern": "https://mail.google.com/*", "mode": "passthrough" }
+  ]
+}
+```
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `false` | Master switch. The `keynav_toggle` hotkey pauses and resumes it at runtime without rewriting the file, and is only active while this is `true` |
+| `hintCharacters` | string | `"sadfjklewcmpgh"` | At least two unique, printable, non-space characters, no uppercase ASCII |
+| `scrollStep` | number | `60` | Points per `j`/`k` step; clamped to 10–400 |
+| `smoothScroll` | boolean | `true` | |
+| `newTabInBackground` | boolean | `true` | `F` opens links with ⌘-click (`true`) or ⌘⇧-click (`false`) |
+| `restoreCursorAfterClick` | boolean | `true` | |
+| `showModeIndicator` | boolean | `true` | |
+| `uncertainFocus` | string | `"passthrough"` | `"passthrough"` or `"normal"`: what keys do when the focused element cannot be read |
+| `enableChromiumAccessibility` | boolean | `true` | Sets `AXManualAccessibility` on Chromium and Electron apps |
+| `bindings` | object | as above | Action id to a list of key sequences. A sequence is one or two printable characters, as typed in the current keyboard layout (`"G"` means Shift-G). An empty list unbinds the action. Missing actions keep their defaults; unknown ids are preserved and ignored. A sequence that repeats another or is a prefix of another (`g` with `gg`) is ignored at runtime |
+| `appRules` | array | `[]` | User rules, checked before the built-in ones (terminals, editors, remote desktops). See below |
+
+An app rule:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `match` | string | yes | A bundle id, or a prefix ending in `*` (`"com.jetbrains.*"`). Case-insensitive |
+| `mode` | string | no (`"enabled"`) | `"enabled"` or `"passthrough"` |
+| `urlPattern` | string | no | A glob (`*`, `?`) over the page URL in browsers. A rule with a matching URL pattern wins over one without |
+| `passKeys` | string | no | Characters that reach the app even in normal mode |
 
 ## `hotkeySetting`
 
@@ -268,6 +337,11 @@ These are the stable v1 action ids.
 - `mission_control_toggle`
 - `expose_toggle`
 
+### Keyboard navigation
+
+- `keynav_toggle`: pause or resume Keyboard Navigation
+- `keynav_exit_text_field`: leave the focused text field so normal-mode keys work again
+
 ## Default Values
 
 The canonical default document is:
@@ -307,11 +381,38 @@ The canonical default document is:
     "window_focus_next": { "key": "Tab", "modifiers": ["option"], "enabled": true },
     "window_focus_prev": { "key": "Tab", "modifiers": ["option", "shift"], "enabled": true },
     "mission_control_toggle": { "key": "w", "modifiers": ["option"], "enabled": true },
-    "expose_toggle": { "key": "e", "modifiers": ["option"], "enabled": true }
+    "expose_toggle": { "key": "e", "modifiers": ["option"], "enabled": true },
+    "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true },
+    "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false }
   },
   "fastSwipe": true,
   "workspaceTargetsFocusedDisplay": true,
-  "moveCursorToTargetDisplay": true
+  "moveCursorToTargetDisplay": true,
+  "keyboardNavigation": {
+    "enabled": false,
+    "hintCharacters": "sadfjklewcmpgh",
+    "scrollStep": 60,
+    "smoothScroll": true,
+    "newTabInBackground": true,
+    "restoreCursorAfterClick": true,
+    "showModeIndicator": true,
+    "uncertainFocus": "passthrough",
+    "enableChromiumAccessibility": true,
+    "bindings": {
+      "scroll_down": ["j"],
+      "scroll_up": ["k"],
+      "scroll_left": ["h"],
+      "scroll_right": ["l"],
+      "scroll_half_page_down": ["d"],
+      "scroll_half_page_up": ["u"],
+      "scroll_to_top": ["gg"],
+      "scroll_to_bottom": ["G"],
+      "link_hints": ["f"],
+      "link_hints_new_tab": ["F"],
+      "enter_insert_mode": ["i"]
+    },
+    "appRules": []
+  }
 }
 ```
 
@@ -371,6 +472,7 @@ Readers should enforce at least these rules:
 - `hotkeySetting.key` must be a non-empty string
 - `hotkeySetting.modifiers` must be an array of strings
 - `hotkeySetting.enabled` must be a boolean
+- `keyboardNavigation`, when present, must be an object (its fields are read leniently, see above)
 
 Readers may be stricter for runtime use by rejecting unsupported key names or modifier names.
 
@@ -405,6 +507,42 @@ This is a practical draft schema for validation tooling. It encodes the canonica
     "fastSwipe": { "type": "boolean" },
     "workspaceTargetsFocusedDisplay": { "type": "boolean" },
     "moveCursorToTargetDisplay": { "type": "boolean" },
+    "keyboardNavigation": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hintCharacters": { "type": "string", "minLength": 2 },
+        "scrollStep": { "type": "number", "minimum": 10, "maximum": 400 },
+        "smoothScroll": { "type": "boolean" },
+        "newTabInBackground": { "type": "boolean" },
+        "restoreCursorAfterClick": { "type": "boolean" },
+        "showModeIndicator": { "type": "boolean" },
+        "uncertainFocus": { "enum": ["passthrough", "normal"] },
+        "enableChromiumAccessibility": { "type": "boolean" },
+        "bindings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "appRules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["match"],
+            "properties": {
+              "match": { "type": "string", "minLength": 1 },
+              "mode": { "enum": ["enabled", "passthrough"] },
+              "urlPattern": { "type": "string" },
+              "passKeys": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
     "hotkeys": {
       "type": "object",
       "additionalProperties": {

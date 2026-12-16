@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 
 #include <spacehound/cf.hpp>
@@ -59,6 +60,10 @@ class running_application final {
 
   /// Returns whether the application is currently active.
   [[nodiscard]] auto is_active() const noexcept -> bool;
+
+  /// Returns the bundle identifier, or an empty string when there is none.
+  /// Safe to call from any thread.
+  [[nodiscard]] auto bundle_identifier() const -> std::string;
 
   /// Activates the application with the requested options.
   [[nodiscard]] auto activate(application_activation_options options) const noexcept -> bool;

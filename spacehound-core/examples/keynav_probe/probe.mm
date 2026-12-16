@@ -24,8 +24,15 @@
 //         Event tap on a background thread vs. the main thread.
 //   windows BUNDLE / close BUNDLE TITLE_PREFIX
 //         List an app's windows (fixture titles only) / close fixture windows.
-//   hang SECONDS PIDFILE
-//         Become an app whose main thread blocks (target for timeouts).
+//   hang SECONDS PIDFILE [--window]
+//         Become an app whose main thread blocks (target for timeouts);
+//         --window takes keyboard focus first.
+//   swhang PIDFILE [--global]
+//         System-wide vs. per-app focus reads while the focused app hangs.
+//   fixture [SECONDS]
+//         A window with a text field and a table, for `runtime`.
+//   runtime SETTINGS_PATH FIXTURE_PID [--spotlight]
+//         Run the real runtime with keyboard navigation on (runtime_check.mm).
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -1999,18 +2006,105 @@ auto cmd_hang(const args &a) -> int {
     std::fprintf(file, "%d\n", getpid());
     std::fclose(file);
   }
+  if (a.flag("window")) {
+    // Take keyboard focus with a text field, then hang the main thread, so
+    // the system-wide focus read lands on a hung app.
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(200, 200, 320, 80)
+                                                   styleMask:NSWindowStyleMaskTitled
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    window.title = @"KN hang";
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 20, 300, 24)];
+    [window.contentView addSubview:field];
+    [window makeKeyAndOrderFront:nil];
+    [window makeFirstResponder:field];
+    [NSApp activateIgnoringOtherApps:YES];
+    spin(0.5);
+  }
   out("hanging pid=%d for %s s\n", getpid(), a.positional[0].c_str());
   sleep_ms(std::atof(a.positional[0].c_str()) * 1000);
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// swhang: how the system-wide focus path behaves when the focused app hangs.
+// Run `hang 20 PIDFILE --window` first.
+
+auto cmd_swhang(const args &a) -> int {
+  if (a.positional.empty()) {
+    out("usage: swhang PIDFILE\n");
+    return 1;
+  }
+  pid_t hung = 0;
+  if (FILE *file = std::fopen(a.positional[0].c_str(), "r")) {
+    std::fscanf(file, "%d", &hung);
+    std::fclose(file);
+  }
+  out("hung pid=%d trusted=%d\n", hung, AXIsProcessTrusted() ? 1 : 0);
+  if (a.flag("appkit")) {
+    [NSApplication sharedApplication];
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [NSApp finishLaunching];
+    spin(0.3);
+  }
+  auto sw = system_wide();  // a fresh element: no timeout set on it
+  {
+    AXUIElementRef at = nullptr;
+    const AXError error = AXUIElementCopyElementAtPosition(sw.get(), 400, 400, &at);
+    pid_t pid = 0;
+    if (at != nullptr) {
+      AXUIElementGetPid(at, &pid);
+      CFRelease(at);
+    }
+    out("  system-wide element at (400,400): err=%d pid=%d\n", error, pid);
+  }
+  {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    auto app = app_element(front.processIdentifier);
+    AXError error = kAXErrorSuccess;
+    auto focused = copy_attr(app.get(), kAXFocusedUIElementAttribute, &error);
+    out("  frontmost app pid=%d AXFocusedUIElement: err=%d\n", front.processIdentifier, error);
+  }
+  {
+    const auto start = steady::now();
+    AXError error = kAXErrorSuccess;
+    auto app = copy_attr(sw.get(), kAXFocusedApplicationAttribute, &error);
+    pid_t pid = 0;
+    if (app && CFGetTypeID(app.get()) == AXUIElementGetTypeID()) {
+      AXUIElementGetPid(static_cast<AXUIElementRef>(const_cast<void *>(app.get())), &pid);
+    }
+    out("  system-wide AXFocusedApplication (default timeout): err=%d pid=%d after %.1f ms\n", error,
+        pid, ms_since(start));
+  }
+  {
+    auto app = app_element(hung);
+    AXUIElementSetMessagingTimeout(app.get(), 0.025f);
+    const auto start = steady::now();
+    AXError error = kAXErrorSuccess;
+    (void)copy_attr(app.get(), kAXFocusedUIElementAttribute, &error);
+    out("  app AXFocusedUIElement (25 ms element timeout): err=%d after %.1f ms\n", error,
+        ms_since(start));
+  }
+  if (a.flag("global")) {
+    const auto start = steady::now();
+    AXError error = kAXErrorSuccess;
+    (void)copy_attr(sw.get(), kAXFocusedUIElementAttribute, &error);
+    out("  system-wide AXFocusedUIElement (default timeout): err=%d after %.1f ms\n", error,
+        ms_since(start));
+  }
+  return 0;
+}
+
 }  // namespace
+
+auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, bool spotlight) -> int;
+auto keynav_fixture_window(double seconds) -> int;
 
 extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc, char **argv) {
   @autoreleasepool {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc < 2) {
-      out("usage: KeyNavProbe hints|audit|focus|scroll|menu|extras|tap|hang ...\n");
+      out("usage: KeyNavProbe hints|audit|focus|scroll|menu|extras|tap|hang|swhang|fixture|runtime ...\n");
       return 1;
     }
     const std::string command = argv[1];
@@ -2027,6 +2121,17 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
     if (command == "extras") return cmd_extras(a);
     if (command == "tap") return cmd_tap(a);
     if (command == "hang") return cmd_hang(a);
+    if (command == "swhang") return cmd_swhang(a);
+    if (command == "fixture") {
+      return keynav_fixture_window(a.positional.empty() ? 60.0 : std::atof(a.positional[0].c_str()));
+    }
+    if (command == "runtime") {
+      if (a.positional.size() < 2) {
+        out("usage: runtime SETTINGS_PATH FIXTURE_PID [--spotlight]\n");
+        return 1;
+      }
+      return keynav_runtime_check(a.positional[0], std::atoi(a.positional[1].c_str()), a.flag("spotlight"));
+    }
     if (command == "windows") return cmd_windows(a);
     if (command == "close") return cmd_close(a);
     out("unknown command %s\n", command.c_str());
