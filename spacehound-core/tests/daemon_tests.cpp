@@ -233,11 +233,6 @@ TEST(daemon_tests, runtime_reports_not_running_before_start) {
 
 TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enabled) {
   settings::document document;
-  document.hotkeys["keynav_toggle"] = settings::hotkey_setting{
-      .key = "v",
-      .modifiers = {"option"},
-      .enabled = true,
-  };
   document.hotkeys["keynav_exit_text_field"] = settings::hotkey_setting{
       .key = "escape",
       .modifiers = {"option"},
@@ -261,7 +256,7 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
 
   document.keyboard_navigation.enabled = true;
   const auto enabled = detail::compile_runtime_config(document);
-  ASSERT_EQ(enabled.active_hotkeys.size(), 4U);
+  ASSERT_EQ(enabled.active_hotkeys.size(), 3U);
   EXPECT_EQ(enabled.active_hotkeys[0].action_id, "keynav_exit_text_field");
   EXPECT_EQ(enabled.active_hotkeys[0].local, detail::local_action::keynav_exit_text_field);
   EXPECT_EQ(enabled.active_hotkeys[0].key_code, kVK_Escape);
@@ -269,8 +264,6 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
   EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_F);
   EXPECT_EQ(enabled.active_hotkeys[2].local, detail::local_action::keynav_scroll_down);
   EXPECT_EQ(enabled.active_hotkeys[2].key_code, kVK_ANSI_J);
-  EXPECT_EQ(enabled.active_hotkeys[3].local, detail::local_action::keynav_toggle);
-  EXPECT_EQ(enabled.active_hotkeys[3].key_code, kVK_ANSI_V);
   EXPECT_TRUE(enabled.keyboard_navigation.enabled);
   EXPECT_EQ(enabled.keyboard_navigation.keys, spacehound::keynav::keymap::defaults());
 }

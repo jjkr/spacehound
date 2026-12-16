@@ -569,11 +569,6 @@ auto compile_action(
     return result;
   }
 
-  if (action_id == "keynav_toggle") {
-    result.local = detail::local_action::keynav_toggle;
-    return result;
-  }
-
   if (action_id == "keynav_exit_text_field") {
     result.local = detail::local_action::keynav_exit_text_field;
     return result;
@@ -818,9 +813,6 @@ auto initialize_runtime(
                 case detail::local_action::keynav_hints_new_tab:
                   context->keyboard_navigation.start_hints(true, *keyboard_navigation);
                   break;
-                case detail::local_action::keynav_toggle:
-                  (void)context->keyboard_navigation.toggle_paused();
-                  break;
                 case detail::local_action::keynav_exit_text_field:
                   context->keyboard_navigation.exit_text_field();
                   break;
@@ -941,6 +933,9 @@ class runtime::impl final {
     if (self != nullptr) {
       self->context.keyboard_navigation.cancel_hints("app-switch");
       const auto pid = ns::workspace::shared().frontmost_application_pid();
+      if (pid) {
+        self->context.keyboard_navigation.app_switched(*pid);
+      }
       if (const auto config = self->context.config.load(); config && pid) {
         self->context.keyboard_navigation.app_activated(config->keyboard_navigation, *pid);
       }
@@ -1174,6 +1169,8 @@ auto runtime::start(const options &options) -> std::expected<void, error> {
   }
 
   started->context.keyboard_navigation.set_hint_presenter(options.hint_presenter);
+  started->context.keyboard_navigation.set_insert_listener(
+      options.observer.keyboard_navigation_insert_changed, options.observer.context);
   started->register_application_activation_observer();
   started->start_input_thread();
   started->tap.enable(true);

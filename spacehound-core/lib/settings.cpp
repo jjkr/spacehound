@@ -66,7 +66,6 @@ constexpr known_hotkey_default known_hotkey_defaults[] = {
     {"window_focus_prev", "Tab", {"option", "shift"}, true},
     {"mission_control_toggle", "w", {"option"}, true},
     {"expose_toggle", "e", {"option"}, true},
-    {"keynav_toggle", "v", {"option"}, true},
     {"keynav_exit_text_field", "escape", {"option"}, false},
     {"keynav_scroll_down", "j", {"option"}, true},
     {"keynav_scroll_up", "k", {"option"}, true},
@@ -265,6 +264,10 @@ auto parse_hotkeys(const json &root, const std::filesystem::path &path)
   result.reserve(it->size() + std::size(known_hotkey_defaults));
 
   for (const auto &[action_id, value] : it->items()) {
+    // Retired before release; dropped so it doesn't show up as inert.
+    if (action_id == "keynav_toggle") {
+      continue;
+    }
     const auto parsed = parse_hotkey(value);
     if (!parsed.has_value()) {
       continue;
@@ -524,6 +527,10 @@ auto resolve_xdg_base() -> std::optional<std::filesystem::path> {
 }
 
 }  // namespace
+
+auto is_valid_hint_characters(std::string_view text) -> bool {
+  return valid_hint_characters(text);
+}
 
 auto default_keynav_settings() -> keynav_settings {
   keynav_settings result;

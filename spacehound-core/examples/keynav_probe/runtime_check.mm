@@ -226,8 +226,7 @@ auto write_settings(const std::string &path, const std::string &app_rules) -> bo
   for (const char *id : disabled) {
     file << "    \"" << id << "\": null,\n";
   }
-  file << "    \"keynav_toggle\": {\"key\": \"v\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
-          "    \"keynav_exit_text_field\": {\"key\": \"escape\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
+  file << "    \"keynav_exit_text_field\": {\"key\": \"escape\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_scroll_down\": {\"key\": \"j\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_scroll_up\": {\"key\": \"k\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_hints\": {\"key\": \"f\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
@@ -766,6 +765,22 @@ auto keynav_fixture_window(double seconds) -> int {
   return 0;
 }
 
+// The app the runtime last reported in insert mode (0: none).
+std::atomic<int> g_insert_pid{-1};
+
+void record_insert(int pid, void *) {
+  g_insert_pid.store(pid);
+}
+
+void expect_insert_report(const char *name, int pid) {
+  const bool ok = g_insert_pid.load() == pid;
+  if (!ok) {
+    ++g_failures;
+  }
+  std::printf("  %-4s %-58s pid=%d\n", ok ? "ok" : "FAIL", name, g_insert_pid.load());
+  std::fflush(stdout);
+}
+
 auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, bool spotlight) -> int {
   // Whatever happens, never leave a tap that swallows keys behind.
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
@@ -791,7 +806,9 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
     return 1;
   }
   spacehound::daemon::runtime runtime;
-  if (auto started = runtime.start({.settings_path_override = settings_path, .hint_presenter = recording_presenter()});
+  if (auto started = runtime.start({.settings_path_override = settings_path,
+                                     .observer = {.keyboard_navigation_insert_changed = record_insert},
+                                     .hint_presenter = recording_presenter()});
       !started) {
     std::printf("runtime start failed: %s\n", started.error().message.c_str());
     return 1;
@@ -841,15 +858,13 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
 
   focus(table);
   expect("table: i enters insert (swallowed)", press(kVK_ANSI_I), false);
+  expect_insert_report("insert: reported for the fixture", fixture_pid);
   expect("insert: j passes", press(kVK_ANSI_J), true);
   expect("insert: esc leaves insert (swallowed)", press(kVK_Escape), false);
+  expect_insert_report("insert: end reported", 0);
   expect("normal again: j (swallowed)", press(kVK_ANSI_J), false);
   expect("normal: esc (passes)", press(kVK_Escape), true);
 
-  expect_hotkey("option-v pauses (hotkey)", press(kVK_ANSI_V, kCGEventFlagMaskAlternate));
-  expect("paused: j passes", press(kVK_ANSI_J), true);
-  expect_hotkey("option-v resumes (hotkey)", press(kVK_ANSI_V, kCGEventFlagMaskAlternate));
-  expect("resumed: j (swallowed)", press(kVK_ANSI_J), false);
 
   focus(field);
   expect_hotkey("field: option-esc leaves the field (hotkey)", press(kVK_Escape, kCGEventFlagMaskAlternate));

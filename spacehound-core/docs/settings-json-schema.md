@@ -200,7 +200,7 @@ the document invalid.
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | Master switch. The `keynav_toggle` hotkey pauses and resumes it at runtime without rewriting the file, and is only active while this is `true`. A missing value means `false`, so an existing settings file keeps the feature off; the file SpaceHound creates on a new install sets it to `true` |
+| `enabled` | boolean | `false` | Master switch; the Keyboard Navigation hotkeys are only active while it is `true`. The menu bar's Keyboard Navigation item writes it. A missing value means `false`, so an existing settings file keeps the feature off; the file SpaceHound creates on a new install sets it to `true` |
 | `hintCharacters` | string | `"sadfjklewcmpgh"` | At least two unique, printable, non-space characters, no uppercase ASCII |
 | `scrollStep` | number | `60` | Points per `j`/`k` step; clamped to 10–400 |
 | `smoothScroll` | boolean | `true` | |
@@ -337,7 +337,6 @@ These are the stable v1 action ids.
 
 ### Keyboard navigation
 
-- `keynav_toggle`: pause or resume Keyboard Navigation
 - `keynav_exit_text_field`: leave the focused text field so normal-mode keys work again
 - `keynav_scroll_down`, `keynav_scroll_up`: scroll in any app, including terminals and other
   passthrough apps and while typing in a text field; hold to scroll continuously
@@ -384,7 +383,6 @@ The canonical default document is:
     "window_focus_prev": { "key": "Tab", "modifiers": ["option", "shift"], "enabled": true },
     "mission_control_toggle": { "key": "w", "modifiers": ["option"], "enabled": true },
     "expose_toggle": { "key": "e", "modifiers": ["option"], "enabled": true },
-    "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true },
     "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false },
     "keynav_scroll_down": { "key": "j", "modifiers": ["option"], "enabled": true },
     "keynav_scroll_up": { "key": "k", "modifiers": ["option"], "enabled": true },

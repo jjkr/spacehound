@@ -26,8 +26,13 @@ Key source files:
   `spacehound-core` runtime and drives the menu bar title.
 - `SpaceHoundApp/Sources/SHSettingsWindowController.mm` — the Settings window UI
   (toggles and shortcut recorders).
+- `SpaceHoundApp/Sources/SHKeyNavSettingsSection.mm` — the Settings window's
+  Keyboard Navigation section: switches, keys, and the app rules table. It
+  validates keys with the core's own keymap rules.
 - `SpaceHoundApp/Sources/SHSettingsStore.mm` — reads/writes `settings.json` and
   defines the canonical list of hotkey actions.
+- `SpaceHoundApp/Sources/SHHintOverlayController.mm` — draws Keyboard
+  Navigation's link hint labels in click-through overlay windows.
 - `SpaceHoundApp/Sources/SHLoginItemManager.m` — manages launch-at-login state
   through macOS Service Management.
 - `SpaceHoundApp/Sources/SHPermissions.m` — Accessibility access checks.
@@ -37,6 +42,22 @@ Key source files:
   definitions used by the C++ runtime.
 - `spacehound-core/` — the C++ runtime that performs Space/display/window
   switching. See `spacehound-core/docs/` for the settings schema and API notes.
+- Keyboard Navigation (`spacehound-core/lib/keynav*.cpp`) — runs in the same
+  event tap as the hotkeys, on the runtime's input thread. The tap callback
+  never waits on another process: accessibility reads (what has focus, hint
+  targets, scroll areas) run on a serial queue with short deadlines, and keys
+  pass through when a read is late. `keynav.cpp` holds the pure parts (keymap,
+  modes, app rules) that the unit tests cover; `keynav_runtime.cpp` ties them
+  to the tap; `keynav_hinter.cpp` collects hint targets; `keynav_scroll*.cpp`
+  posts scrolls. The app supplies the hint overlay through
+  `daemon::hint_presenter` and learns of insert mode through
+  `daemon::observer::keyboard_navigation_insert_changed`. The design and
+  measurements are in [docs/keyboard-navigation.md](docs/keyboard-navigation.md)
+  and [docs/keyboard-navigation-spikes.md](docs/keyboard-navigation-spikes.md).
+- `spacehound-core/examples/keynav_probe/` — a probe app for Keyboard
+  Navigation: hint collection timings, menu and focus spikes, and an
+  end-to-end runtime check against a fixture window and real browsers
+  (`run.sh runtime`).
 - Sparkle 2 — checks the signed appcast and safely replaces/relaunches the app.
   Updater preferences are owned by Sparkle in `NSUserDefaults`, not by the
   runtime's `settings.json` schema.

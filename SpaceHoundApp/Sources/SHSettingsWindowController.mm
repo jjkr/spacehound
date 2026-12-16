@@ -4,6 +4,7 @@
 #import "SHSettingsWindowController.h"
 
 #import "SHCrashReporting.h"
+#import "SHKeyNavSettingsSection.h"
 #import "SHLoginItemManager.h"
 #import "SHLogging.h"
 #import "SHSettingsStore.h"
@@ -580,9 +581,10 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
 
 #pragma mark - SHSettingsWindowController
 
-@interface SHSettingsWindowController ()
+@interface SHSettingsWindowController () <SHSettingsRowFactory>
 
 @property(nonatomic, strong) NSTextField *settingsPathField;
+@property(nonatomic, strong) SHKeyNavSettingsSection *keyNavSection;
 @property(nonatomic, strong) NSSwitch *launchAtLoginButton;
 @property(nonatomic, strong) NSSwitch *betaUpdatesButton;
 @property(nonatomic, strong) NSView *betaUpdatesRow;
@@ -746,8 +748,16 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
   ];
   SHCardView *generalCard = [self cardWithRows:generalRows];
 
+  // Keyboard Navigation: its own headers and cards, plus two Advanced rows.
+  self.keyNavSection = [[SHKeyNavSettingsSection alloc] initWithRowFactory:self];
+  self.keyNavSection.window = self.window;
+  __weak SHSettingsWindowController *weakSectionSelf = self;
+  self.keyNavSection.onChange = ^{
+    [weakSectionSelf settingChanged:nil];
+  };
+
   // Advanced section: the less common options, kept out of the way at the end.
-  NSArray<NSView *> *advancedRows = @[
+  NSMutableArray<NSView *> *advancedRows = [@[
     self.betaUpdatesRow,
     self.crashReportingRow,
     [self toggleRowForSwitch:self.workspaceTargetsFocusedDisplayButton
@@ -758,7 +768,8 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
                        title:@"Move cursor to the target display"
                     subtitle:@"Jump the cursor to the destination display when switching displays. "
                              @"When off, the cursor stays where it is."],
-  ];
+  ] mutableCopy];
+  [advancedRows addObjectsFromArray:self.keyNavSection.advancedRows];
   SHCardView *advancedCard = [self cardWithRows:advancedRows];
 
   // Hotkeys section. The stack lives directly inside the card now; the whole
@@ -853,12 +864,13 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
       [self groupHeaderTitle:@"Advanced"
                     subtitle:@"Options most people never need to change."];
 
-  NSArray<NSView *> *sections = @[
-    generalHeader, generalCard,
+  NSMutableArray<NSView *> *sections = [NSMutableArray arrayWithArray:@[ generalHeader, generalCard ]];
+  [sections addObjectsFromArray:self.keyNavSection.sectionViews];
+  [sections addObjectsFromArray:@[
     hotkeysHeader, hotkeysCard,
     settingsFileHeader, settingsFileCard,
     advancedHeader, advancedCard,
-  ];
+  ]];
   for (NSView *view in sections) {
     [rootStack addArrangedSubview:view];
     [view.widthAnchor constraintEqualToAnchor:rootStack.widthAnchor].active = YES;
@@ -867,6 +879,9 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
   [rootStack setCustomSpacing:8.0 afterView:hotkeysHeader];
   [rootStack setCustomSpacing:8.0 afterView:settingsFileHeader];
   [rootStack setCustomSpacing:8.0 afterView:advancedHeader];
+  for (NSView *header in self.keyNavSection.headerViews) {
+    [rootStack setCustomSpacing:8.0 afterView:header];
+  }
 
   // A plain container is the document view so it fills the full viewport width
   // (the clip view pins its document to the origin, so insetting the document
@@ -945,6 +960,9 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
     subtitleLabel.textColor = [NSColor secondaryLabelColor];
     subtitleLabel.lineBreakMode = NSLineBreakByWordWrapping;
     subtitleLabel.maximumNumberOfLines = 0;
+    // Wrap rather than widen the window when a subtitle is long.
+    [subtitleLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                            forOrientation:NSLayoutConstraintOrientationHorizontal];
     [stack addArrangedSubview:subtitleLabel];
     [subtitleLabel.widthAnchor constraintEqualToAnchor:stack.widthAnchor].active = YES;
   }
@@ -1191,6 +1209,14 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
 
 - (BOOL)performSave {
   os_log_info(SHLogSettings(), "Saving settings");
+  NSString *invalid = [self.keyNavSection validationError];
+  if (invalid != nil) {
+    os_log_info(SHLogSettings(), "Save refused: Keyboard Navigation settings are invalid");
+    [self presentSettingsError:[NSError errorWithDomain:@"com.jjkr.spacehound.Settings"
+                                                   code:5
+                                               userInfo:@{NSLocalizedDescriptionKey : invalid}]];
+    return NO;
+  }
   NSDictionary<NSString *, id> *snapshot = [self currentSnapshot];
   SHSettingsDocument *document = [[SHSettingsDocument alloc] init];
   document.version = @"1.0";
@@ -1207,6 +1233,7 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
     [hotkeys addObject:[rowView currentItem]];
   }
   document.hotkeys = [hotkeys copy];
+  document.keyboardNavigation = [self.keyNavSection currentSettings];
 
   NSError *saveError = nil;
   if (![SHSettingsStore saveDocument:document error:&saveError]) {
@@ -1318,6 +1345,26 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
 
 #pragma mark - Unsaved changes
 
+- (void)keyboardNavigationEnabledChangedOutside:(BOOL)enabled {
+  if (self.baselineSnapshot == nil) {
+    return;  // Closed: the next open reads the file.
+  }
+  const BOOL wasDirty = self.hasUnsavedChanges;
+  [self.keyNavSection setEnabledFromOutside:enabled];
+  if (!wasDirty) {
+    [self captureBaseline];
+    return;
+  }
+  // Keep the other edits pending, but count this one as saved: the section's
+  // snapshot is the document's last element and starts with the switch.
+  NSMutableArray *document = [self.baselineSnapshot[kSnapshotDocumentKey] mutableCopy];
+  NSMutableArray *section = [document.lastObject mutableCopy];
+  section[0] = @(enabled);
+  document[document.count - 1] = section;
+  self.baselineSnapshot[kSnapshotDocumentKey] = document;
+  [self refreshUnsavedState];
+}
+
 // A plain, isEqual:-comparable picture of every control, grouped by the store
 // each part is written to so a partially failed save can update the baseline
 // for just the parts that landed.
@@ -1336,6 +1383,7 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
     @(self.trayScrollInvertedButton.state == NSControlStateValueOn),
     @(self.fastSwipeButton.state == NSControlStateValueOn),
     hotkeys,
+    [self.keyNavSection snapshot],
   ];
   return @{
     kSnapshotDocumentKey : document,
@@ -1530,6 +1578,9 @@ static NSString *const kSnapshotLaunchAtLoginKey = @"launchAtLogin";
       document.trayScrollInverted ? NSControlStateValueOn : NSControlStateValueOff;
   self.fastSwipeButton.state = document.fastSwipe ? NSControlStateValueOn : NSControlStateValueOff;
   [self trayScrollChanged:nil];
+  if (document.keyboardNavigation != nil) {
+    [self.keyNavSection loadSettings:document.keyboardNavigation];
+  }
 
   for (NSView *view in [self.hotkeysStackView.arrangedSubviews copy]) {
     [self.hotkeysStackView removeArrangedSubview:view];

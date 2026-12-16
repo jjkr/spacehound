@@ -384,26 +384,44 @@ void controller::post_arrow(action act) {
   }
 }
 
-auto controller::toggle_paused() -> bool {
-  const bool paused = !paused_.load();
-  paused_.store(paused);
-  os_log_info(diagnostics::keyboard_navigation_log(), "Keyboard navigation %{public}s",
-              paused ? "paused" : "resumed");
-  return paused;
+void controller::set_insert_listener(void (*listener)(int, void *), void *context) {
+  insert_listener_ = listener;
+  insert_listener_context_ = context;
+}
+
+void controller::publish_insert(pid_t pid) {
+  if (insert_published_.exchange(pid) == pid) {
+    return;
+  }
+  os_log_debug(diagnostics::keyboard_navigation_log(), "Insert mode %{public}s",
+               pid != 0 ? "started" : "ended");
+  if (insert_listener_ != nullptr) {
+    insert_listener_(static_cast<int>(pid), insert_listener_context_);
+  }
+}
+
+void controller::app_switched(pid_t pid) {
+  const pid_t current = insert_published_.load();
+  if (current != 0 && current != pid) {
+    leave_insert_.store(true);
+    publish_insert(0);
+  }
 }
 
 void controller::sync_state(const std::shared_ptr<const runtime_settings> &settings) {
-  const bool paused = paused_.load(std::memory_order_relaxed);
-  if (settings != settings_seen_ || paused != paused_seen_) {
+  if (leave_insert_.exchange(false)) {
+    engine_.leave_insert();
+  }
+  if (settings != settings_seen_) {
     engine_.reset();
     hints_.cancel("settings");
     settings_seen_ = settings;
-    paused_seen_ = paused;
-    if (settings && settings->enabled && !paused) {
+    if (settings && settings->enabled) {
       status_items_.start();
     } else {
       status_items_.stop();
     }
+    publish_insert(0);
   }
 }
 
@@ -454,7 +472,7 @@ auto controller::on_key_event(cg::event_view event,
                               CGEventType type,
                               const std::shared_ptr<const runtime_settings> &settings) -> bool {
   sync_state(settings);
-  if (!settings || !settings->enabled || paused_seen_) {
+  if (!settings || !settings->enabled) {
     return false;
   }
 
@@ -476,6 +494,7 @@ auto controller::on_key_event(cg::event_view event,
   const bool needs_focus = engine_.needs_focus(key, settings->keys);
   const auto focus = needs_focus ? focus_for(settings) : focus_context{};
   const auto decision = engine_.on_key(key, focus, settings->keys, settings->policy);
+  publish_insert(engine_.explicit_insert_pid().value_or(0));
 
   if (needs_focus && decision.effective != last_mode_) {
     os_log_debug(diagnostics::keyboard_navigation_log(), "Mode %{public}s -> %{public}s",
@@ -539,7 +558,7 @@ void controller::start_hints(bool new_tab, const runtime_settings &settings) {
 }
 
 void controller::app_activated(const runtime_settings &settings, pid_t pid) {
-  if (!settings.enabled || !settings.chromium_accessibility || paused_.load(std::memory_order_relaxed)) {
+  if (!settings.enabled || !settings.chromium_accessibility) {
     return;
   }
   // The pid rides in the context pointer.

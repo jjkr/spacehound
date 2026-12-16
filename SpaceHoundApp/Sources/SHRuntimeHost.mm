@@ -96,6 +96,17 @@ static void SHRuntimeHostShowMessage(
   });
 }
 
+static void SHRuntimeHostKeyboardNavigationInsertChanged(int pid, void *context) {
+  __weak SHRuntimeHost *weakHost = (__bridge SHRuntimeHost *)context;
+  const pid_t value = static_cast<pid_t>(pid);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    SHRuntimeHost *host = weakHost;
+    if (host != nil && host.keyboardNavigationInsertHandler != nil) {
+      host.keyboardNavigationInsertHandler(value);
+    }
+  });
+}
+
 static void SHRuntimeHostActiveSpaceChanged(
     const spacehound::daemon::workspace_state &state,
     void *context) {
@@ -254,6 +265,7 @@ static void SHRuntimeHostActiveSpaceChanged(
   spacehound::daemon::options options;
   options.settings_path_override = settings_file_path(settingsURL);
   options.observer.active_space_changed = SHRuntimeHostActiveSpaceChanged;
+  options.observer.keyboard_navigation_insert_changed = SHRuntimeHostKeyboardNavigationInsertChanged;
   options.observer.context = (__bridge void *)self;
   options.hint_presenter.show_hints = SHRuntimeHostShowHints;
   options.hint_presenter.filter_hints = SHRuntimeHostFilterHints;

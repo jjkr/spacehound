@@ -126,8 +126,11 @@ class controller final {
                     CGEventType type,
                     const std::shared_ptr<const runtime_settings> &settings) -> bool;
 
-  // Pauses or resumes keyboard navigation (the keynav_toggle hotkey). Any thread.
-  auto toggle_paused() -> bool;
+  // Told the app in insert mode (0: none) whenever that changes. Set once,
+  // before the tap starts.
+  void set_insert_listener(void (*listener)(int pid, void *context), void *context);
+  // Another app came forward (main thread): insert mode ends.
+  void app_switched(pid_t pid);
 
   // The keynav_exit_text_field hotkey. Any thread.
   void exit_text_field();
@@ -166,8 +169,13 @@ class controller final {
   status_items status_items_;
   // Scroll hotkeys held down, by key code (input thread only).
   std::unordered_map<std::uint16_t, action> held_hotkeys_;
-  std::atomic<bool> paused_{false};
-  bool paused_seen_ = false;
+  // Insert mode as last reported (0: none), and a request from the main
+  // thread for the engine to leave it on the next key.
+  void publish_insert(pid_t pid);
+  std::atomic<pid_t> insert_published_{0};
+  std::atomic<bool> leave_insert_{false};
+  void (*insert_listener_)(int, void *) = nullptr;
+  void *insert_listener_context_ = nullptr;
   std::shared_ptr<const runtime_settings> settings_seen_;
   mode last_mode_ = mode::off;
   // Circuit breaker: after a timeout, keys pass for a while without reading.

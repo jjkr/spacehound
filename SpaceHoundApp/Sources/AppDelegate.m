@@ -8,6 +8,7 @@
 #import "SHRuntimeHost.h"
 #import "SHSecureInput.h"
 #import "SHSentryMonitoring.h"
+#import "SHSettingsStore.h"
 #import "SHSettingsWindowController.h"
 #import "SHUpdateChannel.h"
 #import <Sparkle/Sparkle.h>
@@ -24,6 +25,13 @@
 @property(nonatomic, strong, nullable) NSTimer *secureInputPollTimer;
 @property(nonatomic, assign) BOOL secureInputActive;
 @property(nonatomic, copy, nullable) NSString *secureInputHolder;
+@property(nonatomic, strong) NSMenuItem *keyboardNavigationItem;
+// keyboardNavigation.enabled as last read from settings.json.
+@property(nonatomic, assign) BOOL keyboardNavigationEnabled;
+// The app in Keyboard Navigation's insert mode, 0 for none.
+@property(nonatomic, assign) pid_t insertModePid;
+@property(nonatomic, strong) NSMenuItem *insertModeItem;
+@property(nonatomic, strong) NSView *insertModeBadge;
 @property(nonatomic, strong) SHRuntimeHost *runtimeHost;
 @property(nonatomic, strong) SHSettingsWindowController *settingsWindowController;
 @property(nonatomic, strong, nullable) NSTimer *accessibilityPollTimer;
@@ -52,6 +60,27 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   CGFloat textWidth = ceil([widest sizeWithAttributes:attributes].width);
   return textWidth + kHorizontalPadding;
 }
+
+// A small dot drawn in the menu bar's text colour. It sits in a corner of the
+// status item, over its button, so it never moves the Space number or
+// changes the item's width.
+@interface SHCornerDotView : NSView
+@end
+
+@implementation SHCornerDotView
+
+- (void)drawRect:(NSRect)dirtyRect {
+  (void)dirtyRect;
+  [[NSColor labelColor] setFill];
+  [[NSBezierPath bezierPathWithOvalInRect:self.bounds] fill];
+}
+
+- (NSView *)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;  // Clicks go to the status item.
+}
+
+@end
 
 @implementation AppDelegate
 
@@ -128,6 +157,20 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
 
   [self.statusMenu addItem:[NSMenuItem separatorItem]];
 
+  // Revealed only while an app is in insert mode; see refreshInsertMode.
+  self.insertModeItem = [[NSMenuItem alloc] initWithTitle:@"" action:nil keyEquivalent:@""];
+  self.insertModeItem.enabled = NO;
+  self.insertModeItem.hidden = YES;
+  [self.statusMenu addItem:self.insertModeItem];
+
+  // Checked while Keyboard Navigation is on; a click turns it on or off in
+  // settings.json.
+  self.keyboardNavigationItem = [[NSMenuItem alloc] initWithTitle:@"Keyboard Navigation"
+                                                           action:@selector(toggleKeyboardNavigation:)
+                                                    keyEquivalent:@""];
+  self.keyboardNavigationItem.target = self;
+  [self.statusMenu addItem:self.keyboardNavigationItem];
+
   NSMenuItem *settingsItem =
       [[NSMenuItem alloc] initWithTitle:@"Settings..." action:@selector(openSettings:) keyEquivalent:@","];
   settingsItem.target = self;
@@ -160,7 +203,16 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   self.statusItem.menu = self.statusMenu;
 
   __weak typeof(self) weakSelf = self;
+  self.runtimeHost.keyboardNavigationInsertHandler = ^(pid_t pid) {
+    weakSelf.insertModePid = pid;
+    [weakSelf refreshInsertMode];
+  };
   self.runtimeHost.stateChangeHandler = ^(NSString *menuBarTitle, NSString *_Nullable startError) {
+    // A start or restart begins outside insert mode; so does a failure.
+    if (menuBarTitle.length == 0 || startError != nil) {
+      weakSelf.insertModePid = 0;
+      [weakSelf refreshInsertMode];
+    }
     [weakSelf setMenuBarTitle:menuBarTitle];
     if (startError != nil) {
       [weakSelf enterRuntimeErrorState:startError];
@@ -172,7 +224,9 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   self.settingsWindowController = [[SHSettingsWindowController alloc] init];
   __weak typeof(self) weakWindowSelf = self;
   self.settingsWindowController.applyHandler = ^BOOL(NSError **error) {
-    return [weakWindowSelf.runtimeHost applySettings:error];
+    const BOOL applied = [weakWindowSelf.runtimeHost applySettings:error];
+    [weakWindowSelf reloadKeyboardNavigationEnabled];
+    return applied;
   };
   self.settingsWindowController.inputSuspensionHandler = ^(BOOL suspended) {
     [weakWindowSelf.runtimeHost setInputSuspended:suspended];
@@ -197,6 +251,7 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
     [self presentCrashReportingPrompt];
   }
 
+  [self reloadKeyboardNavigationEnabled];
   [self startRuntimeOrRequestAccess];
   [self startSecureInputMonitoring];
   os_log_info(SHLogLifecycle(), "Application launch setup completed");
@@ -314,6 +369,92 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   self.testCrashItem.hidden = !optionHeld;
   // Don't make the menu wait out the poll interval to show the current state.
   [self refreshSecureInputState];
+  // The file may have been edited by hand.
+  [self reloadKeyboardNavigationEnabled];
+}
+
+#pragma mark - Keyboard Navigation
+
+- (void)reloadKeyboardNavigationEnabled {
+  NSError *error = nil;
+  SHSettingsDocument *document = [SHSettingsStore loadDocument:&error];
+  if (document != nil) {
+    self.keyboardNavigationEnabled = document.keyboardNavigation.enabled;
+  }
+  [self refreshKeyboardNavigationItem];
+}
+
+- (void)refreshKeyboardNavigationItem {
+  self.keyboardNavigationItem.state =
+      self.keyboardNavigationEnabled ? NSControlStateValueOn : NSControlStateValueOff;
+  if (!self.keyboardNavigationEnabled && self.insertModePid != 0) {
+    // The runtime reports the end on the next key; don't wait for it.
+    self.insertModePid = 0;
+  }
+  [self refreshInsertMode];
+}
+
+// The corner dot, the menu line, and the tooltip for insert mode.
+- (void)refreshInsertMode {
+  NSStatusBarButton *button = self.statusItem.button;
+  if (button == nil) {
+    return;
+  }
+  if (self.insertModeBadge == nil) {
+    static const CGFloat kDotSize = 4.0;
+    SHCornerDotView *dot = [[SHCornerDotView alloc] initWithFrame:NSZeroRect];
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
+    dot.hidden = YES;
+    [button addSubview:dot];
+    [NSLayoutConstraint activateConstraints:@[
+      [dot.widthAnchor constraintEqualToConstant:kDotSize],
+      [dot.heightAnchor constraintEqualToConstant:kDotSize],
+      [dot.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-1.0],
+      [dot.bottomAnchor constraintEqualToAnchor:button.bottomAnchor constant:-3.0],
+    ]];
+    self.insertModeBadge = dot;
+  }
+
+  const BOOL active = self.insertModePid != 0 && self.keyboardNavigationEnabled;
+  self.insertModeBadge.hidden = !active;
+  self.insertModeItem.hidden = !active;
+  if (active) {
+    NSString *name = [NSRunningApplication runningApplicationWithProcessIdentifier:self.insertModePid].localizedName;
+    self.insertModeItem.title =
+        name.length > 0 ? [NSString stringWithFormat:@"Insert mode in %@: press Esc to leave", name]
+                        : @"Insert mode: press Esc to leave";
+  }
+  [self applySecureInputBadge];
+}
+
+// On: turn it off in settings.json. Off: turn it on there.
+- (void)toggleKeyboardNavigation:(id)sender {
+  (void)sender;
+  const BOOL enable = !self.keyboardNavigationEnabled;
+  NSError *error = nil;
+  if (![SHSettingsStore setKeyboardNavigationEnabled:enable error:&error]) {
+    os_log_error(SHLogSettings(), "Failed to turn Keyboard Navigation %{public}s (code=%{public}ld)",
+                 enable ? "on" : "off", (long)error.code);
+    [self presentKeyboardNavigationError:error];
+    return;
+  }
+  os_log_info(SHLogSettings(), "Keyboard Navigation turned %{public}s from the menu", enable ? "on" : "off");
+  self.keyboardNavigationEnabled = enable;
+  [self.settingsWindowController keyboardNavigationEnabledChangedOutside:enable];
+  NSError *applyError = nil;
+  if (![self.runtimeHost applySettings:&applyError]) {
+    [self presentKeyboardNavigationError:applyError];
+  }
+  [self refreshKeyboardNavigationItem];
+}
+
+- (void)presentKeyboardNavigationError:(nullable NSError *)error {
+  [NSApp activateIgnoringOtherApps:YES];
+  NSAlert *alert = [[NSAlert alloc] init];
+  alert.alertStyle = NSAlertStyleWarning;
+  alert.messageText = @"Keyboard Navigation couldn't be changed";
+  alert.informativeText = error.localizedDescription ?: @"Settings couldn't be saved.";
+  [alert runModal];
 }
 
 // The status menu auto-enables its items, so the test-crash item's state has
@@ -604,7 +745,13 @@ static CGFloat SHStatusItemLengthForTitle(NSString *title) {
   if (button == nil) {
     return;
   }
-  button.toolTip = self.secureInputActive ? self.secureInputItem.title : @"SpaceHound";
+  if (self.secureInputActive) {
+    button.toolTip = self.secureInputItem.title;
+  } else if (self.insertModeItem != nil && !self.insertModeItem.hidden) {
+    button.toolTip = [@"SpaceHound: " stringByAppendingString:self.insertModeItem.title];
+  } else {
+    button.toolTip = @"SpaceHound";
+  }
   if (!self.grantAccessItem.hidden || !self.runtimeErrorItem.hidden) {
     return;
   }

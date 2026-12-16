@@ -59,7 +59,7 @@ key being processed:
 
 | Mode | When | What bare keys do |
 | --- | --- | --- |
-| **Off** | Feature disabled in Settings, or toggled off with the toggle hotkey | Nothing; everything passes through |
+| **Off** | Feature disabled in Settings or from the menu bar | Nothing; everything passes through |
 | **Passthrough** | Focused app matches a passthrough app rule (terminals, IDEs, VMs, games, …) | Pass through. Modifier hotkeys (`⌥F`, `⌥J`, …) still work |
 | **Normal** | Focus is not a text input | Bound keys are handled and swallowed. **Unbound keys pass through** |
 | **Insert (auto)** | Focus is a text input (field, text view, combo box, search field, web input, `contenteditable`) | Pass through |
@@ -235,7 +235,6 @@ Passthrough and Insert.
 
 | Action id | Name | Default |
 | --- | --- | --- |
-| `keynav_toggle` | Toggle Keyboard Navigation | ⌥V |
 | `keynav_hints` | Show Link Hints | ⌥F |
 | `keynav_hints_new_tab` | Show Link Hints (New Tab) | ⌥⇧F |
 | `keynav_scroll_down` | Scroll Down | ⌥J |
@@ -257,9 +256,23 @@ There is no mode HUD (decided after Phase 4).
 
 - **Hint mode**: the labels themselves. The typed prefix is dimmed on them,
   and a brief "No hints" message shows when nothing was found.
-- **Explicit insert**: no indicator.
-- **Feature toggled off**: the menu bar item shows a subtle "off" glyph next to
-  the Space number, and the menu has a **Keyboard Navigation** checkmark item.
+- **Explicit insert** (`i`): a 4 pt dot in the lower right of the menu bar
+  item, in the menu bar's text colour. It is a subview of the status button,
+  so it never moves the Space number or changes the item's width. The menu
+  gains a line "Insert mode in *app*: press Esc to leave", and the tooltip
+  says the same. The runtime reports the app through
+  `daemon::observer::keyboard_navigation_insert_changed` (0 when it ends).
+  Insert mode ends on `Esc`, on another app coming forward (at once, not on
+  the next key, so the dot never outlives it), and on a settings change.
+- **Automatic insert** (a text field has focus) and **passthrough apps** show
+  nothing: the first changes with every click, and the second would always be
+  on in a terminal.
+- **Turned off** (in Settings or with the menu bar's **Keyboard Navigation**
+  item, which writes `enabled`): the menu item is unchecked; no glyph.
+- There is no pause: an earlier ⌥V hotkey (`keynav_toggle`) paused without
+  saving, which overlapped with turning the feature off. It was removed before
+  release; the parser drops the id and the app removes it from the file on
+  save.
 
 ### 2.10 Settings
 
@@ -299,7 +312,7 @@ default when absent, and older builds ignore unknown top-level fields, so
 
 | Field                         | Default                                             | Notes                                                                                                                     |
 | ----------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `enabled`                     | `false` when absent; new installs write `true`      | Master switch. `keynav_toggle` flips a *runtime* override and does not rewrite the file. See below                       |
+| `enabled`                     | `false` when absent; new installs write `true`      | Master switch. The menu bar's **Keyboard Navigation** item writes it. See below                                          |
 | `hintCharacters`              | `sadfjklewcmpgh`                                    | ≥2 unique lowercase characters. Validated                                                                                 |
 | `scrollStep`                  | `60`                                                | Points per `j`/`k` step. 10–400                                                                                           |
 | `smoothScroll`                | `true`                                              |                                                                                                                           |
@@ -327,8 +340,7 @@ from §2.8, with the same backfill semantics as today.
 - enable toggle
 - hint characters field
 - scroll speed slider
-- smooth scrolling, new-tab-in-background, restore-cursor, and mode-indicator
-  toggles
+- smooth scrolling, new-tab-in-background, and restore-cursor toggles
 - a **Key Bindings** table (action, key sequence text field, validation for
   duplicates and prefix collisions such as binding both `g` and `gg`)
 - an **App Rules** table: app icon and name, mode popup, pass keys, and URL
@@ -336,9 +348,10 @@ from §2.8, with the same backfill semantics as today.
   overridden but not deleted. **+** offers running apps or an
   Applications-folder picker
 
-The settings window is already 1,600 lines and one long page. This is a good
-moment to split it into a toolbar-tabbed window (General · Hotkeys ·
-Keyboard Navigation · Advanced). See open question 5.
+*Decided in Phase 5:* the window stays one scrolling page (open question 5).
+Keyboard Navigation adds three headed cards after General (settings, keys,
+app rules), and two rows to Advanced (`uncertainFocus`,
+`enableChromiumAccessibility`). It lives in `SHKeyNavSettingsSection.mm`.
 
 ---
 
@@ -879,7 +892,7 @@ Status:
   - The engine keeps the swallowed-key set itself (`held_`), with the action
     each key ran, so a key-up can end a held scroll.
   - The keynav hotkeys only exist while `keyboardNavigation.enabled` is true,
-    so ⌥V still types √ for everyone else.
+    so ⌥J and ⌥F still type ∆ and ƒ for everyone else.
   - `keynav_exit_text_field` focuses the page's `AXWebArea`, or else the
     window's largest table, outline, list, browser, or collection.
 - **Deferred:**
@@ -903,7 +916,7 @@ Status:
 | Focus tracker | Observers, system-wide focus, classifier (pure), snapshot publishing, stale/bounded-sync path |
 | App rules | Built-in table, user rules, prefix and URL glob matching (pure, tested) |
 | Engine | `keynav::engine` state machine (modes, pending prefixes, `i`/`Esc`, passKeys); keymap with prefix trie; collision validation |
-| Hotkeys | `keynav_toggle`, `keynav_exit_text_field` |
+| Hotkeys | `keynav_exit_text_field` (`keynav_toggle` was later removed, §2.9) |
 | Logging | New `keyboard-navigation` category in `SHLogging` and `internal/logging.hpp`. **Never log typed characters, element titles, labels, or URLs**: only modes, counts, timings, and error codes |
 
 Deliverable: modes switch correctly (verified by tests and debug logging), and
@@ -1071,6 +1084,34 @@ Status: ✅ done.
   `DEVELOPMENT.md` architecture update, release notes
 - No mode HUD and no first-run notice (decided after Phase 4)
 
+Done. Changed from the plan:
+
+- **One page, not tabs** (open question 5). The section is three headed cards
+  after General, plus two Advanced rows.
+- **Keys are text fields**, one per action, alternatives separated by spaces.
+  Problems show in red under the action as you type, using the core's own
+  `keymap::build` rules in the runtime's action order, and Save is refused
+  until they're fixed. An action bound to a sequence containing a space is
+  shown read-only (it can't be written as space-separated text).
+- **App rules**: one table, your rules first, then the built-ins greyed and
+  tagged "Built-in" ("Overridden" when a rule of yours has the same match and
+  URL pattern). The per-browser Google Docs and Figma rules show as one
+  "Web browsers" row each. **+** offers running apps, an app picker, a bundle
+  ID (wildcards allowed), and, with a built-in selected, **Override**, which
+  copies it into your rules. New rules start as Off (passthrough). The match
+  can't be edited in place; remove the rule and add it again.
+- **Saving** merges the `keyboardNavigation` object into the file, so unknown
+  fields and bindings for unknown actions survive. `showModeIndicator` is
+  dropped. `appRules` that failed to parse are not written back.
+- **Menu bar**: after first use, pausing (⌥V) was removed, and the pause
+  symbol, which widened the item, became a corner dot for insert mode (§2.9).
+- **Release notes** are drafted as `release-notes/v0.6.0.md`; the version is
+  a guess.
+- **Checked** with an offscreen harness that renders the settings window and
+  round-trips the section through the store against a scratch copy of
+  `settings.json` (load, clash and bad-hint refusals, save, the menu's
+  `enabled`-only write). The menu item and glyph were not checked on screen.
+
 ### Phase 6: Extras (pick by demand)
 
 - `?` help overlay listing active bindings
@@ -1156,7 +1197,7 @@ app. Track it before and after changes.
 
 | Risk | Mitigation |
 | --- | --- |
-| Eating a keystroke the user meant to type | Pass through whenever uncertain. Bounded synchronous recheck. Passthrough built-ins. `i`. Toggle hotkey |
+| Eating a keystroke the user meant to type | Pass through whenever uncertain. Bounded synchronous recheck. Passthrough built-ins. `i` |
 | Tap stall slows all typing system-wide | No AX in the tap except the 25 ms bounded path. Tap on its own thread. Existing re-enable-on-timeout logic |
 | Slow hint collection on heavy pages | Search predicate (measured 28–182 ms on a 6,000-control page), visible rows, budgets, key buffering |
 | Web apps with their own single-key shortcuts (Gmail, Docs, Figma) | URL-based app rules, built-in rules for the worst offenders, `passKeys` |
@@ -1175,13 +1216,12 @@ app. Track it before and after changes.
    suggested ⌥⎋, unbound by default), with plain `Esc` left to the app. Would
    you rather have Vimium's behavior, where `Esc` in a text field also leaves
    it (consumed or passed through)?
-3. **Default toggle and hint hotkeys.** ⌥V / ⌥F / ⌥⇧F / ⌥J / ⌥K fit
+3. **Default hint and scroll hotkeys.** ⌥F / ⌥⇧F / ⌥J / ⌥K fit
    SpaceHound's ⌥ convention, but ⌥F collides with `forward-word` for
    terminal users who enable Option-as-Meta. Keep these, or pick something
    else?
 4. **Should `f` include the Dock** (via its `AXList` of `AXDockItem`s) in
    v1, or wait for Phase 6 window hints?
-5. **Settings window**: split into tabs as part of Phase 5, or add a section to
-   the current single page?
+5. **Settings window**: *Decided:* a section on the current single page.
 6. **Hint style**: Vimium yellow, or a SpaceHound look that adapts to light/dark
    mode?

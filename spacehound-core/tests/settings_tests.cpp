@@ -217,6 +217,28 @@ TEST(settings_tests, keyboard_navigation_is_off_unless_enabled) {
   EXPECT_EQ(loaded->keyboard_navigation.hint_characters, "asdf");
 }
 
+TEST(settings_tests, retired_keynav_toggle_hotkey_is_dropped) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(path, R"json({
+        "version": "1.0",
+        "workspaceWrap": false,
+        "displayWrap": true,
+        "hotkeys": { "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true } }
+      })json");
+  const auto loaded = settings::load(path);
+  ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+  EXPECT_FALSE(loaded->hotkeys.contains("keynav_toggle"));
+}
+
+TEST(settings_tests, hint_characters_validation_is_public) {
+  EXPECT_TRUE(settings::is_valid_hint_characters("sadfjkl"));
+  EXPECT_FALSE(settings::is_valid_hint_characters("s"));
+  EXPECT_FALSE(settings::is_valid_hint_characters("ss"));
+  EXPECT_FALSE(settings::is_valid_hint_characters("sA"));
+  EXPECT_FALSE(settings::is_valid_hint_characters("s d"));
+}
+
 TEST(settings_tests, missing_keyboard_navigation_uses_defaults) {
   const auto temp_dir = make_temp_dir();
   const auto path = temp_dir / "settings.json";

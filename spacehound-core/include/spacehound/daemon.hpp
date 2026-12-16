@@ -37,8 +37,14 @@ struct workspace_state final {
 
 using active_space_change_callback = void (*)(const workspace_state &, void *);
 
+// Keyboard Navigation's insert mode (the `i` key) started or ended. `pid` is
+// the app it applies to, 0 when it ended (Esc, another app came forward, or
+// the settings changed). Called on any thread, in order.
+using keyboard_navigation_insert_callback = void (*)(int pid, void *);
+
 struct observer final {
   active_space_change_callback active_space_changed = nullptr;
+  keyboard_navigation_insert_callback keyboard_navigation_insert_changed = nullptr;
   void *context = nullptr;
 
   [[nodiscard]] auto operator==(const observer &) const -> bool = default;

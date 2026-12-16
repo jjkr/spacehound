@@ -5,7 +5,12 @@
 
 #import "SHLogging.h"
 
+#include <spacehound/keynav.hpp>
 #include <spacehound/settings.hpp>
+
+#include <algorithm>
+#include <set>
+#include <vector>
 
 namespace {
 
@@ -53,7 +58,6 @@ constexpr known_hotkey_metadata known_hotkeys[] = {
     {"window_focus_prev", "Window Focus", "Focus Previous Window"},
     {"mission_control_toggle", "System", "Toggle Mission Control"},
     {"expose_toggle", "System", "Toggle App Expose"},
-    {"keynav_toggle", "Keyboard Navigation", "Pause or Resume Keyboard Navigation"},
     {"keynav_exit_text_field", "Keyboard Navigation", "Leave Text Field"},
     {"keynav_scroll_down", "Keyboard Navigation", "Scroll Down (Any App)"},
     {"keynav_scroll_up", "Keyboard Navigation", "Scroll Up (Any App)"},
@@ -170,9 +174,171 @@ auto normalized_modifiers(NSString *value, NSError **error) -> NSArray<NSString 
   return modifiers;
 }
 
+// --- Keyboard Navigation ----------------------------------------------------
+
+struct keynav_action_metadata final {
+  const char *action_id;
+  const char *display_name;
+};
+
+// In the runtime's action order (keynav::action), which is also the order
+// conflicts resolve in.
+constexpr keynav_action_metadata keynav_actions[] = {
+    {"scroll_down", "Scroll down"},
+    {"scroll_up", "Scroll up"},
+    {"scroll_left", "Scroll left"},
+    {"scroll_right", "Scroll right"},
+    {"scroll_half_page_down", "Scroll down half a page"},
+    {"scroll_half_page_up", "Scroll up half a page"},
+    {"scroll_to_top", "Scroll to the top"},
+    {"scroll_to_bottom", "Scroll to the bottom"},
+    {"link_hints", "Show link hints"},
+    {"link_hints_new_tab", "Show link hints (open in new tab)"},
+    {"enter_insert_mode", "Insert mode: send keys to the app"},
+};
+static_assert(std::size(keynav_actions) == spacehound::keynav::action_count);
+
+auto keynav_settings_from_core(const spacehound::settings::keynav_settings &source) -> SHKeyNavSettings * {
+  SHKeyNavSettings *result = [[SHKeyNavSettings alloc] init];
+  result.enabled = source.enabled;
+  result.hintCharacters = string_from_std(source.hint_characters);
+  result.scrollStep = source.scroll_step;
+  result.smoothScroll = source.smooth_scroll;
+  result.newTabInBackground = source.new_tab_in_background;
+  result.restoreCursorAfterClick = source.restore_cursor_after_click;
+  result.uncertainFocusNormal = source.uncertain_focus == spacehound::settings::keynav_uncertain_focus::normal;
+  result.enableChromiumAccessibility = source.enable_chromium_accessibility;
+
+  NSMutableArray<SHKeyNavBinding *> *bindings = [NSMutableArray array];
+  for (const auto &metadata : keynav_actions) {
+    SHKeyNavBinding *binding = [[SHKeyNavBinding alloc] init];
+    binding.actionID = @(metadata.action_id);
+    binding.displayName = @(metadata.display_name);
+    NSMutableArray<NSString *> *sequences = [NSMutableArray array];
+    if (const auto found = source.bindings.find(metadata.action_id); found != source.bindings.end()) {
+      for (const auto &text : found->second) {
+        [sequences addObject:string_from_std(text) ?: @""];
+      }
+    }
+    binding.sequences = sequences;
+    [bindings addObject:binding];
+  }
+  result.bindings = bindings;
+
+  NSMutableArray<SHKeyNavAppRule *> *rules = [NSMutableArray array];
+  for (const auto &rule : source.app_rules) {
+    SHKeyNavAppRule *item = [[SHKeyNavAppRule alloc] init];
+    item.match = string_from_std(rule.match) ?: @"";
+    item.urlPattern = string_from_std(rule.url_pattern) ?: @"";
+    item.mode = rule.mode == spacehound::settings::keynav_rule_mode::passthrough ? SHKeyNavRuleModePassthrough
+                                                                                  : SHKeyNavRuleModeEnabled;
+    item.passKeys = string_from_std(rule.pass_keys) ?: @"";
+    [rules addObject:item];
+  }
+  result.appRules = rules;
+  return result;
+}
+
+// The `keyboardNavigation` object to write: the fields the window edits laid
+// over whatever the file had, so unknown fields (and bindings for actions a
+// newer version knows) survive a save.
+auto keynav_json(SHKeyNavSettings *settings, id existing) -> NSDictionary<NSString *, id> * {
+  NSMutableDictionary<NSString *, id> *object =
+      [existing isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)existing mutableCopy]
+                                                     : [NSMutableDictionary dictionary];
+  object[@"enabled"] = @(settings.enabled);
+  object[@"hintCharacters"] = settings.hintCharacters ?: @"";
+  object[@"scrollStep"] = @(settings.scrollStep);
+  object[@"smoothScroll"] = @(settings.smoothScroll);
+  object[@"newTabInBackground"] = @(settings.newTabInBackground);
+  object[@"restoreCursorAfterClick"] = @(settings.restoreCursorAfterClick);
+  object[@"uncertainFocus"] = settings.uncertainFocusNormal ? @"normal" : @"passthrough";
+  object[@"enableChromiumAccessibility"] = @(settings.enableChromiumAccessibility);
+  [object removeObjectForKey:@"showModeIndicator"];
+
+  id existingBindings = object[@"bindings"];
+  NSMutableDictionary<NSString *, id> *bindings =
+      [existingBindings isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)existingBindings mutableCopy]
+                                                             : [NSMutableDictionary dictionary];
+  for (SHKeyNavBinding *binding in settings.bindings) {
+    bindings[binding.actionID] = binding.sequences ?: @[];
+  }
+  object[@"bindings"] = bindings;
+
+  NSMutableArray<NSDictionary<NSString *, id> *> *rules = [NSMutableArray array];
+  for (SHKeyNavAppRule *rule in settings.appRules) {
+    NSMutableDictionary<NSString *, id> *entry = [NSMutableDictionary dictionary];
+    entry[@"match"] = trim_string(rule.match ?: @"");
+    entry[@"mode"] = rule.mode == SHKeyNavRuleModePassthrough ? @"passthrough" : @"enabled";
+    NSString *url = trim_string(rule.urlPattern ?: @"");
+    if (url.length > 0) {
+      entry[@"urlPattern"] = url;
+    }
+    if (rule.passKeys.length > 0) {
+      entry[@"passKeys"] = rule.passKeys;
+    }
+    [rules addObject:entry];
+  }
+  object[@"appRules"] = rules;
+  return object;
+}
+
+auto write_root(NSDictionary<NSString *, id> *root, NSURL *settingsURL, NSError **error) -> BOOL {
+  NSData *settingsData = [NSJSONSerialization dataWithJSONObject:root
+                                                         options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
+                                                           error:error];
+  if (settingsData == nil) {
+    return NO;
+  }
+
+  NSMutableData *mutableData = [settingsData mutableCopy];
+  [mutableData appendData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
+  return [mutableData writeToURL:settingsURL options:NSDataWritingAtomic error:error];
+}
+
 }  // namespace
 
 @implementation SHHotkeyItem
+@end
+
+@implementation SHKeyNavAppRule
+
+- (instancetype)init {
+  self = [super init];
+  if (self != nil) {
+    _match = @"";
+    _urlPattern = @"";
+    _passKeys = @"";
+  }
+  return self;
+}
+
+- (id)copyWithZone:(NSZone *)zone {
+  SHKeyNavAppRule *copy = [[SHKeyNavAppRule allocWithZone:zone] init];
+  copy.match = self.match;
+  copy.urlPattern = self.urlPattern;
+  copy.mode = self.mode;
+  copy.passKeys = self.passKeys;
+  copy.builtin = self.builtin;
+  copy.allBrowsers = self.allBrowsers;
+  return copy;
+}
+
+@end
+
+@implementation SHKeyNavBinding
+
+- (id)copyWithZone:(NSZone *)zone {
+  SHKeyNavBinding *copy = [[SHKeyNavBinding allocWithZone:zone] init];
+  copy.actionID = self.actionID;
+  copy.displayName = self.displayName;
+  copy.sequences = self.sequences;
+  return copy;
+}
+
+@end
+
+@implementation SHKeyNavSettings
 @end
 
 @implementation SHSettingsDocument
@@ -276,6 +442,7 @@ auto normalized_modifiers(NSString *value, NSError **error) -> NSArray<NSString 
   }
 
   document.hotkeys = [hotkeys copy];
+  document.keyboardNavigation = keynav_settings_from_core(parsed.keyboard_navigation);
   return document;
 }
 
@@ -350,18 +517,126 @@ auto normalized_modifiers(NSString *value, NSError **error) -> NSArray<NSString 
   root[@"workspaceTargetsFocusedDisplay"] = @(document.workspaceTargetsFocusedDisplay);
   root[@"moveCursorToTargetDisplay"] = @(document.moveCursorToTargetDisplay);
   [root removeObjectForKey:@"telemetryEnabled"];
+  [hotkeys removeObjectForKey:@"keynav_toggle"];  // retired before release
   root[@"hotkeys"] = hotkeys;
-
-  NSData *settingsData = [NSJSONSerialization dataWithJSONObject:root
-                                                         options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys
-                                                           error:error];
-  if (settingsData == nil) {
-    return NO;
+  if (document.keyboardNavigation != nil) {
+    root[@"keyboardNavigation"] = keynav_json(document.keyboardNavigation, root[@"keyboardNavigation"]);
   }
 
-  NSMutableData *mutableData = [settingsData mutableCopy];
-  [mutableData appendData:[@"\n" dataUsingEncoding:NSUTF8StringEncoding]];
-  return [mutableData writeToURL:settingsURL options:NSDataWritingAtomic error:error];
+  return write_root(root, settingsURL, error);
+}
+
++ (BOOL)setKeyboardNavigationEnabled:(BOOL)enabled error:(NSError **)error {
+  NSURL *settingsURL = [self settingsFileURL:error];
+  if (settingsURL == nil) {
+    return NO;
+  }
+  NSMutableDictionary<NSString *, id> *root = mutable_root_dictionary(settingsURL, error);
+  if (root == nil) {
+    return NO;
+  }
+  id existing = root[@"keyboardNavigation"];
+  NSMutableDictionary<NSString *, id> *object =
+      [existing isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)existing mutableCopy]
+                                                     : [NSMutableDictionary dictionary];
+  object[@"enabled"] = @(enabled);
+  root[@"keyboardNavigation"] = object;
+  return write_root(root, settingsURL, error);
+}
+
++ (NSArray<SHKeyNavAppRule *> *)builtinKeyNavRules {
+  namespace keynav = spacehound::keynav;
+  const auto browsers = keynav::browser_bundle_ids();
+  auto is_browser = [&](const std::string &match) {
+    for (const auto id : browsers) {
+      if (id == match) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  NSMutableArray<SHKeyNavAppRule *> *rules = [NSMutableArray array];
+  std::set<std::string> folded_patterns;
+  for (const auto &rule : keynav::builtin_rules()) {
+    const bool browser_url_rule = !rule.url_pattern.empty() && is_browser(rule.match);
+    if (browser_url_rule && !folded_patterns.insert(rule.url_pattern).second) {
+      continue;
+    }
+    SHKeyNavAppRule *item = [[SHKeyNavAppRule alloc] init];
+    item.match = browser_url_rule ? @"" : (string_from_std(rule.match) ?: @"");
+    item.urlPattern = string_from_std(rule.url_pattern) ?: @"";
+    item.mode = rule.mode == keynav::app_mode::passthrough ? SHKeyNavRuleModePassthrough : SHKeyNavRuleModeEnabled;
+    item.passKeys = string_from_std(keynav::encode_utf8(rule.pass_keys)) ?: @"";
+    item.builtin = YES;
+    item.allBrowsers = browser_url_rule;
+    [rules addObject:item];
+  }
+  return rules;
+}
+
++ (NSInteger)minimumScrollStep {
+  return spacehound::settings::min_scroll_step;
+}
+
++ (NSInteger)maximumScrollStep {
+  return spacehound::settings::max_scroll_step;
+}
+
++ (BOOL)isValidHintCharacters:(NSString *)text {
+  return spacehound::settings::is_valid_hint_characters(text.UTF8String ?: "");
+}
+
++ (NSDictionary<NSString *, NSString *> *)keyNavBindingProblems:(NSArray<SHKeyNavBinding *> *)bindings {
+  namespace keynav = spacehound::keynav;
+  NSMutableDictionary<NSString *, NSString *> *problems = [NSMutableDictionary dictionary];
+  NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+  std::vector<keynav::binding> candidates;
+  for (SHKeyNavBinding *binding in bindings) {
+    names[binding.actionID] = binding.displayName;
+    const auto act = keynav::parse_action_id(binding.actionID.UTF8String ?: "");
+    if (!act) {
+      continue;
+    }
+    for (NSString *text in binding.sequences) {
+      auto keys = keynav::decode_utf8(text.UTF8String ?: "");
+      if (!keys) {
+        problems[binding.actionID] = @"Not valid text.";
+        continue;
+      }
+      candidates.push_back(keynav::binding{.act = *act, .keys = std::move(*keys)});
+    }
+  }
+  // The runtime builds its keymap in action order; so does this.
+  std::stable_sort(candidates.begin(), candidates.end(), [](const keynav::binding &left, const keynav::binding &right) {
+    return static_cast<int>(left.act) < static_cast<int>(right.act);
+  });
+
+  std::vector<keynav::rejected_binding> rejected;
+  (void)keynav::keymap::build(candidates, &rejected);
+  for (const auto &entry : rejected) {
+    NSString *actionID = string_from_std(entry.action_id);
+    NSString *keys = string_from_std(entry.keys) ?: @"";
+    NSString *message = nil;
+    if (entry.reason == "too long") {
+      message = [NSString stringWithFormat:@"“%@” is too long: use one or two keys.", keys];
+    } else if (entry.reason == "not printable") {
+      message = [NSString stringWithFormat:@"“%@” has a key that can't be typed.", keys];
+    } else if (entry.reason.starts_with("duplicate of ")) {
+      NSString *other = names[string_from_std(entry.reason.substr(13))] ?: @"another action";
+      message = [NSString stringWithFormat:@"“%@” is already used by “%@”.", keys, other];
+    } else if (entry.reason.starts_with("prefix conflict with ")) {
+      NSString *other = names[string_from_std(entry.reason.substr(21))] ?: @"another action";
+      message = [NSString stringWithFormat:@"“%@” clashes with a key of “%@”: one can't start the other.",
+                                           keys, other];
+    } else {
+      message = [NSString stringWithFormat:@"“%@” can't be used.", keys];
+    }
+    if (problems[actionID] == nil) {
+      problems[actionID] = message;
+    }
+  }
+  return problems;
 }
 
 @end

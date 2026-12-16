@@ -22,6 +22,10 @@ NS_ASSUME_NONNULL_BEGIN
 // can capture a key combination without the runtime acting on it.
 - (void)setInputSuspended:(BOOL)suspended;
 
+// Main thread, whenever Keyboard Navigation's insert mode (the `i` key)
+// starts or ends: the app it applies to, or 0 when it ended.
+@property(nonatomic, copy, nullable) void (^keyboardNavigationInsertHandler)(pid_t pid);
+
 @end
 
 NS_ASSUME_NONNULL_END

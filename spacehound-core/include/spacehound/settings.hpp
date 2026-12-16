@@ -79,6 +79,10 @@ struct keynav_settings final {
 /// The settings a missing `keyboardNavigation` object stands for.
 [[nodiscard]] auto default_keynav_settings() -> keynav_settings;
 
+/// Whether `hintCharacters` would be accepted: at least two unique printable,
+/// non-space characters, none of them uppercase ASCII.
+[[nodiscard]] auto is_valid_hint_characters(std::string_view text) -> bool;
+
 struct document final {
   std::string version;
   bool workspace_wrap = false;

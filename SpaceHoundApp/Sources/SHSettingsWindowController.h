@@ -35,6 +35,10 @@ typedef BOOL (^SHSettingsApplyHandler)(NSError **error);
 
 - (void)showWindowAndActivate;
 
+// The menu bar turned Keyboard Navigation on or off in settings.json. Shows it
+// in the open window without disturbing other unsaved edits.
+- (void)keyboardNavigationEnabledChangedOutside:(BOOL)enabled;
+
 // Presents the Save / Cancel / Don't Save sheet. The completion receives YES
 // when the caller may proceed (the user chose Don't Save, or chose Save and
 // the save succeeded) and NO when the user cancelled or the save failed.
