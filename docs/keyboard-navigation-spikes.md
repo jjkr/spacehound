@@ -1,0 +1,248 @@
+# Keyboard Navigation: Phase 0 Spike Results
+
+Companion to [keyboard-navigation.md](keyboard-navigation.md) §8, Phase 0.
+Run on December 15, 2026: macOS 27.0 (26A428), Apple Silicon, US keyboard layout.
+
+The probe is `spacehound-core/examples/keynav_probe/` (build target
+`KeyNavProbe`). It is a fixed launcher app that you grant Accessibility once,
+plus a dylib it loads, so the probe can be rebuilt without re-granting.
+`run.sh` launches it through LaunchServices so it runs with its own grant
+rather than the terminal's. The probe prints only roles, counts, timings and
+AX error codes, never text from other apps.
+
+Fixtures:
+
+- `fixtures/page.html`, with `?heavy=1` adding ~6,000 links and buttons, served
+  from `localhost`
+- a 4,000-line TextEdit document
+- a Finder folder of 400 files
+
+## Summary
+
+| Spike | Answer | Design impact |
+| --- | --- | --- |
+| 1. Scroll delivery | **Location-tagged scroll events work everywhere tested** (Safari, Chrome, Firefox, TextEdit, Finder) with the cursor parked elsewhere. Posting to the app's process ID does nothing. AppKit needs *phased* (continuous) events | Use method A. Drop warp/restore. Always send phased events (§7.2, §7.3) |
+| 2. Hint collection | The search predicate collects 600–1,100 visible web targets in **28–40 ms** (Safari/Chrome) and **182 ms** (Firefox). Visible rows cut a Finder list from **9 s to 22 ms**. Every app tested is under budget | Predicate for web, visible rows for tables. Parallel walking adds nothing (§6.1) |
+| 2b. Web actionable signal | Chrome advertises **no** actions on web links; Firefox advertises `AXPress` on **every** static text | Role allowlist plus predicate; never use advertised actions on the web (§6.2) |
+| 3. Focus | Notifications arrive in 0–53 ms. A synchronous focus check costs **0.2 ms** (p95 ≤ 0.54 ms), and a hung app is cut off at the timeout (26 ms at 25 ms). Classification is correct for every input type, but "selection settable" is a false positive on Chrome's `<select>` | Classify synchronously on each candidate keystroke; the cache becomes a fallback (§4.3). Drop the selection heuristic (§5.2) |
+| 4. Menus | The overlay sits above open menus and the menu stays open (6 of 7 runs). `AXPress` opens menus in 0.1 ms. Items are readable during tracking. Pressing a submenu item opens it; pressing a leaf runs it | Menu hinting and chained hints are viable as designed |
+| 4b. Status items | A full scan of 268 processes takes 1.7 s serially, but re-checking only the 8 owner apps takes **6 ms** | Cache the owners (as designed) |
+| 5. Tap thread | Tap on a background thread: **0.08 ms** callbacks, unaffected by a blocked main thread. Tap on the main thread: a 1.2 s stall delayed the first key by 1.2 s, and **9 of 10 keys never arrived** within 1.5 s after it | Move the tap off the main thread (as designed). This is now a requirement, not an option |
+
+**Exit criteria met.** Mechanism A is chosen. Collection is under the §6.1
+budgets on every app and page tested; the slowest was Firefox on the heavy
+page at 182 ms against a 300 ms budget. Menu hinting is confirmed.
+
+## Spike 1: Scroll delivery
+
+The page fixture reports its scroll position in its title. Native apps were
+measured through the scroll bar's `AXValue` (0–1). Each test posts a −240 px
+scroll at the centre of the largest `AXScrollArea`, with the cursor parked
+over the Apple menu.
+
+| Method | Safari | Chrome | Firefox | TextEdit | Finder |
+| --- | --- | --- | --- | --- | --- |
+| A: location-tagged, HID tap | ✅ 240 px | ✅ 240 px | ✅ 240 px | ✅ | ✅ |
+| A2: location-tagged, session tap | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C: `CGEventPostToPid` | ❌ | ❌ | ❌ | ❌ | ❌ |
+| B: warp, scroll, warp back | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Smooth: 10 phased events | ✅ 216/216 px | ✅ | ✅ | ✅ | ✅ |
+| 10 small *non-phased* events | ✅ | ✅ | ✅ | ❌ ~0 | ❌ ~0 |
+
+- **Location routing is enough.** The window server routes by the event's
+  location, and every app hit-tests with it, so the cursor never needs to
+  move. Warping kept the cursor away for 0.6 ms (no wait) or ~18 ms (with a
+  16 ms wait), and it isn't needed.
+- **Nested scroll box**: in Chrome, a location-tagged event at the inner box
+  scrolled the box (120 px) and not the page. On Safari and Firefox the result
+  is inconclusive, because the fixture's page-reset step didn't reliably
+  return to the top. Check this in Phase 2.
+- **AppKit ignores small non-phased pixel deltas** (TextEdit moved 0.000,
+  Finder 0.001), while phased began/changed/ended events scroll correctly
+  everywhere. Every synthetic scroll must carry phases and
+  `kCGScrollWheelEventIsContinuous`.
+- **`gg`/`G`**: the scroll bar's `AXValue` is settable in Safari, TextEdit and
+  Finder (0 → 1 works instantly). Chrome and Firefox expose no vertical scroll
+  bar for the page, so they need a large phased scroll.
+- **No `AXScrollArea`** exists in Obsidian (Electron) or kitty. Target the web
+  area, else the window's centre.
+
+## Spike 2: Hint collection
+
+Median of 3 runs. Number of targets in parentheses.
+
+| Window | Naive walk* | Batched | Batched + pruned | + Search predicate |
+| --- | --- | --- | --- | --- |
+| Safari, fixture | 15.7 | 3.6 | 3.4 (21) | **2.8** (23) |
+| Chrome, fixture | 23.2 | 6.3 | 6.2 (60) | **5.4** (60) |
+| Safari, heavy page | 580 | 205 | 189 (613) | **27.8** (615) |
+| Chrome, heavy page | 683 | 236 | 205 (1,094) | **39.9** (1,094) |
+| Firefox, heavy page | 842 | 347 | 323 (1,149) | **182** (1,150) |
+| Finder, 400-file list | 9,020 | 1,923 | **21.8** (70)† | 21.3 |
+| Keychain Access | 29 | 14 | **11.7** (39) | 11.7 |
+| TextEdit | 4.5 | 1.3 | **1.3** (8) | 1.4 |
+| Obsidian, before `AXManualAccessibility` | 8.6 | — | 1.0 (**3**) | — |
+| Obsidian, after | 453 | 118 | 118 (15) | **3.9** (89) |
+| kitty | 6.4 | 1.2 | **1.0** (4) | — |
+| App menu bar (7–9 items) | | | 0.6–1.1 | |
+
+\* One attribute per call, every child, `AXPress` checked on every node.
+† Uses `AXVisibleRows`.
+
+- **The search predicate is the web path.**
+  `AXUIElementsForSearchPredicate`, with an array of search keys and
+  `AXVisibleOnly`, returned only on-screen targets in one call on Safari,
+  Chrome and Electron.
+- **Firefox ignores `AXVisibleOnly` and `AXResultsLimit`.** It returned 10,013
+  results (5,009 unique), so the probe had to read each result's frame. The
+  call plus dedupe took 36 ms and the frame reads ~145 ms. Dedupe needs a hash
+  set: the first naive version was quadratic and took 720 ms.
+- **Visibility pruning alone barely helps on web pages.** The heavy content is
+  one big group that intersects the viewport. Chrome's `overflow: auto` box
+  isn't an `AXScrollArea`, so the pruned walk hinted a link scrolled out of
+  view; the predicate did not.
+- **Parallel subtree walking didn't help** (Safari fixture 2.8 → 1.9 ms; Chrome
+  heavy 39.9 → 39.9 ms). Each app answers AX requests on its main thread, so
+  requests to one app serialize. Remove it from the design.
+- **Fixture coverage** (Safari and Chrome, predicate path): found all of link,
+  button, input, checkbox, select, textarea, contenteditable, `role=button`,
+  `tabindex=0` div, inner-box link, iframe link and iframe input. The
+  `tabindex` div was found **only** through the predicate's focusable search
+  key. The **JS-only clickable span was found by no strategy in any engine**,
+  confirming the known gap. Firefox coverage wasn't measured; its fixture was
+  a tab in an existing window.
+- **Finder tables**: each visible row produced both an `AXRow` and its name
+  cell's `AXTextField`, which would give two hints per file. Hint rows only
+  inside tables and outlines (keep buttons and disclosure triangles in cells).
+- **Electron needs `AXManualAccessibility`.** Before it was set, Obsidian
+  exposed only the 3 window buttons. Afterwards, the predicate's focusable
+  search key returned 82 `AXGroup`s (likely file-tree items). Whether those
+  make good hints needs a visual check in Phase 3. Firefox rejects the
+  attribute (−25205) and doesn't need it. Chrome built its tree without it,
+  most likely because the probe's queries switched it on.
+
+### Which roles advertise `AXPress`
+
+| Engine | Links | Buttons | Static text | Checkbox / text area |
+| --- | --- | --- | --- | --- |
+| Safari | 2,386/2,386 | 1,198/1,199 | 0 | — |
+| Chrome (web content) | **0/5** | browser buttons only | 0 | **0** (no actions at all) |
+| Firefox | — | — | **2,394/2,394** | — |
+
+The advertised action is useless as a signal on the web, so use roles and the
+predicate. Not yet tested: whether `AXPress` *works* on a Chrome link that
+doesn't advertise it. Phase 3 activation must try it and fall back to a click.
+
+## Spike 3: Focus notifications and classification
+
+The probe set `AXFocused` on each fixture element, waited for
+`AXFocusedUIElementChanged`, then classified the system-wide focused element.
+
+| App | Notification latency | Classification |
+| --- | --- | --- |
+| Safari | 0–10 ms | All correct |
+| Chrome | 0–14 ms | All correct; `<select>` has a settable selection range |
+| Firefox | 1–53 ms (text fields ~50 ms) | All correct; contenteditable is `AXTextArea/AXApplicationGroup` |
+| Obsidian (after `AXManualAccessibility`) | 0–9 ms | Editor is `AXTextArea` with an editable ancestor → text input |
+| Finder | 3 ms | List is `AXOutline` → non-text |
+| TextEdit, kitty | — (already focused) | `AXTextArea` → text input |
+
+- Inputs, text areas, contenteditable regions and iframe inputs classify as
+  `text_input` in all three engines. Links, buttons and selects classify as
+  `non_text`.
+- `AXEditableAncestor` is set on Chrome and Firefox inputs but not on Safari's,
+  so role checks come first. `AXEditable` was never set.
+- **A settable `AXSelectedTextRange` is a false positive** (Chrome `<select>`).
+  Use it only for native elements whose role is unknown, if at all.
+- **kitty exposes an `AXTextArea`**, so auto-insert already treats it as typing.
+  The terminal passthrough list is still needed for terminals that don't.
+- **Synchronous cost**: fetching the system-wide focused element takes p50
+  0.06–0.09 ms; fetch plus classify takes p50 0.19–0.31 ms, p95 ≤ 0.54 ms, max
+  3.1 ms. Inside the tap callback, on the tap thread, it took p50 0.60 ms and
+  max 1.5 ms.
+- **Hung app**: an app whose main thread was blocked returned
+  `kAXErrorCannotComplete` after 26.2 ms with a 25 ms timeout, and after
+  250.1 ms with a 250 ms timeout. Timeouts are honored precisely.
+- **Not tested**: Spotlight, Raycast and the out-of-process Save panel.
+
+Because notifications can lag a keystroke by up to ~50 ms, and a synchronous
+check costs ~0.2 ms, the tap should **classify synchronously on every key it
+might swallow** (bound key, no ⌘/⌃/⌥), with a 25 ms timeout. The cached
+snapshot from notifications is still used for menu state, URL rules, and as a
+circuit breaker: skip the check for an app that recently timed out.
+
+## Spike 4: Overlay over open menus, and status items
+
+| Menu | Opens after `AXPress` | Menu window seen | `AXMenuOpened` | Items read during tracking | Open under overlay after 1.2 s | Overlay above menu |
+| --- | --- | --- | --- | --- | --- | --- |
+| Finder › View (1st run) | 0.1 ms | 59 ms | 11 ms | 20 in 2.3 ms | **no** | — |
+| Finder › View (rerun) | | 66 ms | 14 ms | | yes | yes |
+| Finder › Go | | 78 ms | 17 ms | | yes | yes |
+| TextEdit › Format | 0.1 ms | 92 ms | 43 ms | 9 in 1.2 ms | yes | yes |
+| Chrome › View | 0.1 ms | 66 ms | 31 ms | 17 in 2.3 ms | yes | yes |
+| Safari › View | | 70 ms | 29 ms | | yes | yes |
+
+- The panel (non-activating, `kCGAssistiveTechHighWindowLevel`, ignores mouse
+  events, shown with `orderFrontRegardless`) never changed the frontmost app.
+  In the one run where the menu closed, the probe had just pulled Finder
+  forward from Firefox's full-screen Space. It didn't recur. Watch for it in
+  Phase 4.
+- `AXPress` on a menu bar item **returns at once** and doesn't block while the
+  menu tracks.
+- `AXPress` on a **submenu item** (TextEdit › Format › Font) opened the submenu:
+  2 menu windows. `AXPress` on a **leaf item** (Wrap to Page/Window) ran it,
+  confirmed by the item's title flipping. `AXCancel` on the menu closes it.
+  Chained hints are viable.
+- An open-menu check through `CGWindowListCopyWindowInfo` costs 1.0 ms.
+- **Status items**: 268 processes, of which 8 apps own 12 extras. A full
+  serial scan takes 1,655 ms; the slowest was a WebKit content process that hit
+  the 250 ms timeout. A parallel scan takes 261 ms. Re-checking only the
+  owners takes **6.2 ms**.
+- **Not tested**: overlays over status-item menus (owned by other processes),
+  and pop-up button menus.
+
+## Spike 5: Event tap on a background thread
+
+The probe ran an active tap at `kCGHIDEventTap` and posted tagged keys into the
+TextEdit fixture. Your real input passed through untouched.
+
+| Case | Callback latency | Keys delivered |
+| --- | --- | --- |
+| Background-thread tap, idle main thread | p50 0.08 ms, max 0.65 ms | swallow 0/5 ✅, pass 5/5 ✅ |
+| Background-thread tap, main thread blocked 1.2 s | p50 0.07 ms, max 0.08 ms | 10/10 |
+| Background-thread tap, AX check in callback | key p50 0.08 ms; check adds 0.6–1.5 ms; hung app adds 26 ms | 10/10 |
+| **Main-thread tap, main thread blocked 1.2 s** | **1,200 ms** for the 1 key seen | **1/10** within 1.5 s after the stall |
+
+- Swallowing works from the background thread, and `keyUp` can be matched.
+- With the tap on the main thread (SpaceHound's current setup), a main-thread
+  stall stops all keyboard input on the Mac, and 9 of 10 keys were still
+  missing 1.5 s after the stall ended. No `kCGEventTapDisabledByTimeout`
+  arrived. Moving the tap is a prerequisite for doing any real work near it.
+- `CGEventKeyboardGetUnicodeString` returned the expected characters for the
+  US layout. Other layouts weren't tested.
+- **Not tested**: SpaceHound's existing hotkeys and fast swipe running on a
+  background-thread tap inside the real daemon. That's the first task of
+  Phase 1.
+
+## Other observations
+
+- **`AXWindows` only lists windows on the current Space.** Chrome and Safari
+  reported 0 windows while Firefox's full-screen Space was active. This
+  doesn't matter for the focused window, but future window hints (`gw`)
+  can't rely on it.
+- **Activating apps**: under cooperative activation, the probe used
+  `AXFrontmost` rather than `NSRunningApplication activate`.
+  `AXManualAccessibility` stays on in Obsidian until it quits.
+
+## Still to verify (moved into later phases)
+
+| Item | Phase |
+| --- | --- |
+| Existing hotkeys and fast swipe on the background-thread tap in the daemon | 1 |
+| System-wide focus in Spotlight, Raycast and the Save panel | 1 |
+| Non-US and non-Latin layouts through `CGEventKeyboardGetUnicodeString` | 1 |
+| Nested scroll boxes in Safari and Firefox | 2 |
+| `AXPress` on Chrome web links that advertise no action; ⌘-click for `F` | 3 |
+| Obsidian's focusable `AXGroup`s as hint targets (visual check) | 3 |
+| Real heavy sites (the fixture is synthetic); multiple displays | 3 |
+| Overlays on status-item and pop-up button menus | 4 |

@@ -295,6 +295,45 @@ if(SPACEHOUND_BUILD_EXAMPLES)
       CXX_EXTENSIONS OFF
   )
   spacehound_apply_warnings(spacehound_mc_probe_example)
+
+  # Keyboard-navigation spikes (docs/keyboard-navigation.md, Phase 0). The
+  # KeyNavProbe.app host is a fixed launcher that is granted Accessibility
+  # once; the probe itself is a dylib the host loads, so rebuilding the probe
+  # does not invalidate the grant.
+  add_library(keynav_probe MODULE examples/keynav_probe/probe.mm)
+  target_compile_options(keynav_probe PRIVATE -fobjc-arc)
+  target_link_libraries(
+    keynav_probe
+    PRIVATE
+      "${SPACEHOUND_APPLICATIONSERVICES_FRAMEWORK}"
+      "${SPACEHOUND_APPKIT_FRAMEWORK}"
+      "-framework Carbon"
+      "-framework QuartzCore"
+  )
+  set_target_properties(
+    keynav_probe
+    PROPERTIES
+      PREFIX "lib"
+      SUFFIX ".dylib"
+      CXX_STANDARD 23
+      OBJCXX_STANDARD 23
+      OBJCXX_EXTENSIONS OFF
+  )
+
+  add_executable(KeyNavProbe MACOSX_BUNDLE examples/keynav_probe/host.cpp)
+  target_link_libraries(KeyNavProbe PRIVATE "${SPACEHOUND_APPLICATIONSERVICES_FRAMEWORK}")
+  target_compile_features(KeyNavProbe PRIVATE cxx_std_23)
+  set_target_properties(
+    KeyNavProbe
+    PROPERTIES
+      MACOSX_BUNDLE_INFO_PLIST "${PROJECT_SOURCE_DIR}/examples/keynav_probe/Info.plist.in"
+  )
+  add_custom_command(
+    TARGET KeyNavProbe POST_BUILD
+    COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:KeyNavProbe>"
+    VERBATIM
+  )
+  add_dependencies(KeyNavProbe keynav_probe)
 endif()
 
 if(SPACEHOUND_BUILD_LEGACY_EXAMPLES)

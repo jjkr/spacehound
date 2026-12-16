@@ -1,0 +1,85 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Joe Kramer -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!--
+  Keyboard-navigation probe fixture. The title reports state the probe reads
+  through the window's AXTitle: page scroll (Y), inner scroll box (I) and the
+  focused element's id (F). Append ?heavy=1 for ~6,000 extra controls (the
+  title then starts with KNH instead of KN).
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<title>KN Y=0 I=0 F=none</title>
+<style>
+  body { font: 15px -apple-system, sans-serif; margin: 20px; }
+  .row { margin: 10px 0; }
+  .clicky { cursor: pointer; display: inline-block; padding: 4px 8px; border: 1px solid #888; }
+  #kn-ce { border: 1px dashed #888; padding: 4px; width: 300px; }
+  #kn-inner { height: 180px; width: 420px; overflow: auto; border: 1px solid #888; }
+  #kn-inner .spacer { height: 3000px; }
+  #kn-tall { height: 20000px; background: linear-gradient(#fff, #ccc); }
+  #kn-heavy a, #kn-heavy button { margin: 2px; }
+</style>
+</head>
+<body>
+<h1>SpaceHound keyboard navigation fixture</h1>
+<div class="row">
+  <a id="kn-link" href="#kn-anchor">Plain link</a>
+  <button id="kn-button">Button</button>
+  <input id="kn-input" placeholder="Text input">
+  <input id="kn-checkbox" type="checkbox">
+  <select id="kn-select"><option>One</option><option>Two</option></select>
+</div>
+<div class="row">
+  <textarea id="kn-textarea">Text area</textarea>
+  <div id="kn-ce" contenteditable="true">Content editable</div>
+</div>
+<div class="row">
+  <span id="kn-div-click" class="clicky" onclick="this.textContent='clicked'">JS-only clickable span</span>
+  <div id="kn-role-button" role="button" class="clicky">ARIA role=button</div>
+  <div id="kn-tabindex" tabindex="0" class="clicky">tabindex=0 div</div>
+</div>
+<div id="kn-inner">
+  <a id="kn-inner-link" href="#a">Inner visible link</a>
+  <div class="spacer"></div>
+  <a id="kn-inner-hidden-link" href="#b">Inner hidden link</a>
+</div>
+<iframe id="kn-frame" style="width: 420px; height: 70px"
+  srcdoc="<a id='kn-iframe-link' href='#x'>Iframe link</a> <input id='kn-iframe-input' placeholder='Iframe input'>"></iframe>
+<div id="kn-heavy"></div>
+<div id="kn-tall"><a id="kn-anchor"></a></div>
+<a id="kn-offscreen-link" href="#c">Offscreen link</a>
+<script>
+  const inner = document.getElementById('kn-inner');
+  const heavy = new URLSearchParams(location.search).get('heavy') === '1';
+  function update() {
+    const active = document.activeElement;
+    document.title = (heavy ? 'KNH' : 'KN') + ' Y=' + Math.round(window.scrollY) + ' I=' + Math.round(inner.scrollTop) +
+        ' F=' + ((active && active.id) || (active ? active.tagName.toLowerCase() : 'none'));
+  }
+  window.addEventListener('scroll', update, { passive: true });
+  inner.addEventListener('scroll', update, { passive: true });
+  document.addEventListener('focusin', update);
+  document.addEventListener('focusout', () => setTimeout(update, 0));
+  setInterval(update, 100);
+  if (heavy) {
+    const container = document.getElementById('kn-heavy');
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < 4000; ++i) {
+      const link = document.createElement('a');
+      link.href = '#h' + i;
+      link.textContent = 'link ' + i;
+      fragment.appendChild(link);
+      if (i % 2 === 0) {
+        const button = document.createElement('button');
+        button.textContent = 'b' + i;
+        fragment.appendChild(button);
+      }
+    }
+    container.appendChild(fragment);
+  }
+  update();
+</script>
+</body>
+</html>

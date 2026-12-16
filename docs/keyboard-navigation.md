@@ -1,0 +1,905 @@
+# Keyboard Navigation: Spec, Design, and Implementation Plan
+
+Status: Draft · December 2026
+
+SpaceHound today moves you between Spaces, displays, and windows. Keyboard
+Navigation extends that to *inside* the app you are using: Vimium-style keys
+that scroll the focused area and click, focus, or open any visible control,
+and that work in every macOS app, not just a browser.
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+
+1. **Scrolling** with `j`/`k` (and `h`/`l`, `d`/`u`, `gg`/`G`) in whatever
+   scrollable area the frontmost app is showing.
+2. **Link hints**: press `f`, a short label appears on every actionable
+   element in the focused window, the app's menu bar, open menus, and menu bar
+   extras. Type a label to activate that element: links open, text fields take
+   focus, buttons press, menus open. `F` opens a link in a new tab.
+3. **Stay out of the way while typing.** When focus is in a text input, keys
+   pass straight through (automatic insert mode). Where typing can't be detected
+   reliably (terminals, code editors, VMs), bare keys are never intercepted by
+   default.
+4. **Work system-wide**: native AppKit/SwiftUI apps, Safari/WebKit,
+   Chromium-based browsers, Firefox, Electron apps, menus, and status items.
+5. **Configurable**: global on/off, per-app rules, key bindings, hint
+   characters, and scroll behavior. All of it lives in `settings.json` and the
+   Settings window.
+
+### Non-goals (for this feature)
+
+- Vim-style text editing or a caret/visual mode inside text fields. This could
+  be a future phase.
+- Replacing an app's own vim mode (VS Code Vim, Xcode vim mode, IdeaVim).
+- Page-level operations that need a browser extension's DOM access, such as
+  hints on elements that exist only as JS click handlers with no accessibility
+  role. These are best effort (see §6.4).
+- Intel or pre-Sonoma support beyond what SpaceHound already supports.
+
+### Decisions already made
+
+| Question | Decision |
+| --- | --- |
+| Activation model | **Always on, with exclusions**, like Vimium: bound bare keys work whenever focus is not a text input. A global hotkey toggles the feature off and on. |
+| Terminals and editors | **Passthrough plus modifier hotkeys.** A built-in list of terminals and IDEs never has its bare keys intercepted. `⌥F` (hints) and `⌥J`/`⌥K` (scroll) still work there. |
+| Browsers | **SpaceHound handles browsers too**, through the accessibility tree. It is a replacement for the Vimium extension, not a companion to it. |
+| Hint scope | Focused window **+** the app's menu bar and any open menus **+** menu bar extras (status items). Other apps' windows and the Dock are out of scope for v1. |
+
+---
+
+## 2. User-facing spec
+
+### 2.1 Modes
+
+At any moment, Keyboard Navigation is in exactly one *effective mode* for the
+key being processed:
+
+| Mode | When | What bare keys do |
+| --- | --- | --- |
+| **Off** | Feature disabled in Settings, or toggled off with the toggle hotkey | Nothing; everything passes through |
+| **Passthrough** | Focused app matches a passthrough app rule (terminals, IDEs, VMs, games, …) | Pass through. Modifier hotkeys (`⌥F`, `⌥J`, …) still work |
+| **Normal** | Focus is not a text input | Bound keys are handled and swallowed. **Unbound keys pass through** |
+| **Insert (auto)** | Focus is a text input (field, text view, combo box, search field, web input, `contenteditable`) | Pass through |
+| **Insert (explicit)** | User pressed `i` in Normal mode | Pass through until `Esc` or until the user switches apps |
+| **Menu** | A menu is open (menu bar menu, context menu, popup button menu, status item menu) | `j`/`k` → ↓/↑, `h`/`l` → ←/→, `f` → hints on menu items. Everything else, including `Esc` and `Return`, passes through |
+| **Hint** | After `f`/`F`/`⌥F` until a hint is chosen or cancelled | **All** keys are captured (see §2.3) |
+| **Pending** | After a prefix key such as `g` | Waits for the next key to complete `gg`. Any other key cancels and is itself processed normally |
+
+Rules that apply in every mode:
+
+- Keys with ⌘, ⌃, or ⌥ held are never treated as vim bindings, so ⌘C, ⌃A,
+  and similar shortcuts always reach the app. (Shift is allowed: `F`, `G`.)
+- SpaceHound's existing modifier hotkeys (Space and display switching,
+  Mission Control, …) are checked **first**, exactly as today, in every mode.
+- When SpaceHound cannot tell what has focus (AX error, timeout, an app with
+  no accessibility tree), the key **passes through**. Eating a character the
+  user meant to type is worse than a scroll that didn't happen. This can be
+  changed in settings (`uncertainFocus`).
+- Secure Event Input (password fields) withholds all keys from SpaceHound.
+  Navigation is unavailable while it is on, and the existing menu bar warning
+  already explains this.
+- When Mission Control or App Exposé is showing, Keyboard Navigation is
+  inactive. The existing overlay hotkeys own the keyboard there.
+
+### 2.2 Default key bindings (Normal mode)
+
+Bindings are matched against the **character** the key produces in the current
+keyboard layout, not a physical key position, so Dvorak and Colemak users get
+`j` where their `j` is.
+
+| Keys | Action | Phase |
+| --- | --- | --- |
+| `j` / `k` | Scroll down / up by one step (default 60 pt). Holding the key scrolls continuously | 2 |
+| `h` / `l` | Scroll left / right by one step | 2 |
+| `d` / `u` | Scroll down / up by half the visible height | 2 |
+| `gg` / `G` | Scroll to top / bottom | 2 |
+| `f` | Link hints: activate (click / focus / open) | 3 |
+| `F` | Link hints: open link in new tab (see §2.4) | 3 |
+| `i` | Enter explicit insert mode for the current app | 1 |
+| `?` | Show a help overlay listing the active bindings | 6 |
+
+Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
+`yf` (copy a link's URL), `H`/`L` (back/forward → ⌘[ / ⌘]), `J`/`K` or
+`gT`/`gt` (previous/next tab), `/` (find → ⌘F), counts such as `5j`.
+
+### 2.3 Hint mode behavior
+
+1. `f` (or `⌥F` from anywhere) collects targets and shows a yellow label at the
+   top-left corner of each one. Labels use the hint characters (default
+   `sadfjklewcmpgh`, Vimium's home-row set). They are prefix-free and
+   near-equal in length, assigned in reading order (top-to-bottom,
+   left-to-right).
+2. Typing narrows the visible labels. Already-typed characters are dimmed and
+   labels that no longer match disappear. `Backspace` removes the last
+   character. When exactly one label matches, it is activated immediately.
+3. `Esc`, a mouse click anywhere, switching apps or Spaces, or a focus change
+   cancels hint mode. A SpaceHound modifier hotkey cancels hint mode and then
+   runs.
+4. Keys typed **while targets are still being collected** are buffered and
+   applied once the labels appear. Typing `f` `s` `a` quickly works even on a
+   slow page.
+5. Hints are case-insensitive. After `F`, the same labels are used.
+6. If no targets are found, a brief "No hints" indicator shows and the mode
+   exits.
+
+### 2.4 What activating a hint does
+
+| Element | `f` | `F` |
+| --- | --- | --- |
+| Link (`AXLink`) | Press it, which opens in place | **⌘-click**, which opens in a new background tab in every major browser. `newTabInBackground: false` uses ⌘⇧-click (foreground tab) |
+| Text field / text area / search field / combo box / web input / contenteditable | **Focus it**, which puts the app in auto-insert mode so you can start typing | Same as `f` |
+| Button, checkbox, radio button, tab, disclosure triangle | Press | Same as `f` |
+| Pop-up button, menu button | Press, which opens its menu, then **automatically re-enters hint mode on that menu** | Same as `f` |
+| Menu bar item | Open its menu, then re-enter hint mode on that menu | Same as `f` |
+| Menu item | Choose it. If it has a submenu, open the submenu and re-enter hint mode | Same as `f` |
+| Menu bar extra (status item) | Open it, then re-enter hint mode if it shows a menu | Same as `f` |
+| Table/outline row, list item, collection cell | Select it (`AXSelected`), falling back to a click | Same as `f` |
+| Anything else actionable | `AXPress`, falling back to a synthetic click | Same as `f` |
+
+Because ⌘-click on a link means "new tab" everywhere it matters, `F` does not
+need a browser list: in non-browser apps, links usually open in the default
+browser either way.
+
+Synthetic clicks warp the cursor to the element's center and, when
+`restoreCursorAfterClick` is on (default), warp it back within a few
+milliseconds. This is the same technique the display-switch code already uses
+for menu bar clicks.
+
+### 2.5 Scrolling behavior
+
+- **Which area scrolls**: the scroll area containing the focused element. If
+  there isn't one, the **largest visible scroll area** in the focused window
+  (Vimium's rule). The chosen area is remembered per window until focus moves.
+  This means `j` in Mail scrolls the message list if the list has focus, and the
+  message body after you click into it.
+- **Smooth scrolling** (default on): each step is animated over ~100 ms, and a
+  held key scrolls continuously at a constant speed until key-up, then eases
+  out. With smooth scrolling off, each key repeat jumps one step.
+- `gg`/`G` jump to the ends. When the area's scroll bar is settable through
+  accessibility, they set it directly. Otherwise they post a large scroll.
+- With nothing scrollable, the key is swallowed and nothing happens. This is
+  Vimium's behavior and is less surprising than leaking a stray `j`.
+
+### 2.6 App rules
+
+An app rule matches the focused app by bundle identifier (exact, or a prefix
+ending in `*`, such as `com.jetbrains.*`). In browsers, a rule can also match
+the page by URL pattern, read from the web area's `AXURL`. This mirrors
+Vimium's exclusion rules: Gmail, Google Docs, Figma, and YouTube all have
+their own single-key shortcuts.
+
+| Field | Meaning |
+| --- | --- |
+| `match` | Bundle id or `prefix*` |
+| `urlPattern` | Optional; glob over the page URL in browsers (`https://mail.google.com/*`) |
+| `mode` | `enabled` or `passthrough` |
+| `passKeys` | Optional string of keys that pass through even in Normal mode (`"jk"` lets the app's own j/k work while `f` still hints) |
+
+**Built-in rules** ship in code, not in the user's file, so new built-ins
+reach existing users. A user rule for the same `match`/`urlPattern` overrides
+the built-in. Initial built-in passthrough list (verify bundle ids during
+Phase 1):
+
+- **Terminals**: Terminal (`com.apple.Terminal`), iTerm2
+  (`com.googlecode.iterm2`), Ghostty (`com.mitchellh.ghostty`), WezTerm
+  (`com.github.wez.wezterm`), Alacritty (`org.alacritty`), kitty
+  (`net.kovidgoyal.kitty`), Warp (`dev.warp.Warp-Stable`)
+- **Editors/IDEs**: VS Code (`com.microsoft.VSCode`,
+  `com.microsoft.VSCodeInsiders`), Cursor, Zed (`dev.zed.Zed`), JetBrains
+  (`com.jetbrains.*`), MacVim (`org.vim.MacVim`), Neovide, Emacs
+  (`org.gnu.Emacs`)
+- **Remote/VMs**: Screen Sharing, Windows App/Remote Desktop, Parallels,
+  VMware Fusion, UTM
+
+Xcode is deliberately **not** on the list: its source editor is a real
+`AXTextArea`, so auto-insert detects it correctly.
+
+### 2.7 Scenario walkthrough
+
+| Scenario | Expected behavior |
+| --- | --- |
+| Finder file list focused | Normal: `j`/`k` scroll the list. Unbound letters still reach Finder's type-to-select. Users who rely on type-select for bound letters can add `passKeys` or press `i` |
+| Finder search field focused | Auto-insert: typing searches |
+| Safari/Chrome page, nothing focused | Normal: identical to Vimium |
+| Gmail compose, GitHub comment box, contenteditable | Auto-insert (web inputs and editable regions report an editable role or ancestor) |
+| Google Docs/Sheets, Figma (canvas apps) | Risky: the focused element may look non-text. Ship built-in URL rules (`docs.google.com/*` → passthrough), and users add more. Vimium has the same problem |
+| Slack/Discord (Electron) | After SpaceHound enables Electron's accessibility tree (§6.5), the composer is detected as editable → auto-insert. The **exit text field** hotkey moves focus out so `j`/`k` can scroll the channel |
+| Terminal, iTerm2, Ghostty | Passthrough. `⌥F` hints tabs/toolbar/menus; `⌥J`/`⌥K` scroll the scrollback |
+| VS Code with Vim extension | Passthrough. Its own vim mode is untouched |
+| Spotlight, Raycast, Alfred | Their panel's search field is focused (detected through the *system-wide* focused element, not just the frontmost app) → auto-insert |
+| Save/Open panel (out-of-process) | Same as above: system-wide focus finds the file name field |
+| A menu is open | Menu mode: `j`/`k` move the highlight, `f` hints the items, `Esc` closes natively |
+| Clicked into a field and typed immediately | The focus notification may lag the first key by a few ms. The tap does a bounded synchronous check (§6.2), and if that fails the key passes through, so typing is never eaten |
+| Games, full-screen video players | Usually no AX focus → uncertain → pass through. Users can add passthrough rules |
+| Non-Latin input source (Japanese, Russian) | Bindings match on the character produced, so with a non-Latin layout bare letters won't match and keys pass. A setting maps bindings through the last ASCII-capable layout instead (Phase 6) |
+| Password field | Secure Event Input: SpaceHound sees no keys |
+
+### 2.8 Global hotkeys (added to the existing Hotkeys list)
+
+New section **Keyboard Navigation** in the Hotkeys list. These use the
+existing modifier-hotkey machinery, so they work in every mode, including
+Passthrough and Insert.
+
+| Action id | Name | Default |
+| --- | --- | --- |
+| `keynav_toggle` | Toggle Keyboard Navigation | ⌥V |
+| `keynav_hints` | Show Link Hints | ⌥F |
+| `keynav_hints_new_tab` | Show Link Hints (New Tab) | ⌥⇧F |
+| `keynav_scroll_down` | Scroll Down | ⌥J |
+| `keynav_scroll_up` | Scroll Up | ⌥K |
+| `keynav_exit_text_field` | Leave Text Field | unbound (suggest ⌥⎋) |
+
+`keynav_exit_text_field` moves focus from the text input to its window's
+primary scroll area or web area, so Normal-mode keys work again. It is the
+OS-wide stand-in for Vimium's "Esc blurs the input". A plain `Esc` cannot do
+this job because it already means *cancel* in most text fields.
+
+Caveat: with "Use Option as Meta" enabled in a terminal, ⌥F is readline's
+`forward-word`. Users with that setup should rebind it. Terminal.app, iTerm2,
+and Ghostty all ship with that option off.
+
+### 2.9 Mode indicator
+
+- **Hint mode**: the labels themselves, plus a small HUD at the bottom of the
+  focused window's screen showing typed characters (or "No hints").
+- **Explicit insert**: a small persistent "INSERT" HUD at the bottom-right of
+  the focused window, removed on `Esc` or app switch.
+- **Feature toggled off**: the menu bar item shows a subtle "off" glyph next to
+  the Space number, and the menu has a **Keyboard Navigation** checkmark item.
+- `showModeIndicator: false` hides the HUDs (not the hints).
+
+### 2.10 Settings
+
+New top-level object in `settings.json`. All fields are optional: readers
+default when absent, and older builds ignore unknown top-level fields, so
+**no schema version bump** is needed.
+
+```json
+"keyboardNavigation": {
+  "enabled": false,
+  "hintCharacters": "sadfjklewcmpgh",
+  "scrollStep": 60,
+  "smoothScroll": true,
+  "newTabInBackground": true,
+  "restoreCursorAfterClick": true,
+  "showModeIndicator": true,
+  "uncertainFocus": "passthrough",
+  "enableChromiumAccessibility": true,
+  "bindings": {
+    "scroll_down": ["j"],
+    "scroll_up": ["k"],
+    "scroll_left": ["h"],
+    "scroll_right": ["l"],
+    "scroll_half_page_down": ["d"],
+    "scroll_half_page_up": ["u"],
+    "scroll_to_top": ["gg"],
+    "scroll_to_bottom": ["G"],
+    "link_hints": ["f"],
+    "link_hints_new_tab": ["F"],
+    "enter_insert_mode": ["i"]
+  },
+  "appRules": [
+    { "match": "com.apple.mail", "mode": "enabled", "passKeys": "jk" },
+    { "match": "com.google.Chrome", "urlPattern": "https://mail.google.com/*", "mode": "passthrough" }
+  ]
+}
+```
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `enabled` | `false` for the first release (see open question 1) | Master switch. `keynav_toggle` flips a *runtime* override and does not rewrite the file |
+| `hintCharacters` | `sadfjklewcmpgh` | ≥2 unique lowercase characters. Validated |
+| `scrollStep` | `60` | Points per `j`/`k` step. 10–400 |
+| `smoothScroll` | `true` | |
+| `newTabInBackground` | `true` | `F` uses ⌘-click (`true`) or ⌘⇧-click (`false`) |
+| `restoreCursorAfterClick` | `true` | |
+| `showModeIndicator` | `true` | |
+| `uncertainFocus` | `"passthrough"` | or `"normal"` |
+| `enableChromiumAccessibility` | `true` | Sets `AXManualAccessibility` on Chromium/Electron apps (§6.5) |
+| `bindings` | as above | Action id → list of key sequences. Sequences are 1–2 printable characters. An empty list unbinds. Unknown ids are ignored |
+| `appRules` | `[]` | User rules. Built-ins are in code (§2.6) |
+
+The new modifier hotkeys go in the existing `hotkeys` map under the action ids
+from §2.8, with the same backfill semantics as today.
+
+**Settings window**: a new **Keyboard Navigation** section with:
+
+- enable toggle
+- hint characters field
+- scroll speed slider
+- smooth scrolling, new-tab-in-background, restore-cursor, and mode-indicator
+  toggles
+- a **Key Bindings** table (action, key sequence text field, validation for
+  duplicates and prefix collisions such as binding both `g` and `gg`)
+- an **App Rules** table: app icon and name, mode popup, pass keys, and URL
+  pattern. Built-in rules are shown with a "Built-in" tag and can be
+  overridden but not deleted. **+** offers running apps or an
+  Applications-folder picker
+
+The settings window is already 1,600 lines and one long page. This is a good
+moment to split it into a toolbar-tabbed window (General · Hotkeys ·
+Keyboard Navigation · Advanced). See open question 5.
+
+---
+
+## 3. Architecture overview
+
+```
+                 ┌──────────────────────────── spacehound-core (C++) ───────────────────────────┐
+ HID events ──►  │  Input thread (new)                AX thread (new)              Main thread   │
+                 │  ┌─────────────────────┐  snapshot ┌─────────────────────┐                   │
+                 │  │ CGEventTap          │◄──atomic──│ focus_tracker       │                   │
+                 │  │  • modifier hotkeys │           │  • AXObservers      │                   │
+                 │  │  • keynav::engine   │──cmds────►│  • classifier       │                   │
+                 │  │    (state machine)  │           │ hint_collector      │──hints──►presenter│
+                 │  └─────────────────────┘           │ actions / scroller  │                   │
+                 │  listen-only mouse tap             └─────────────────────┘                   │
+                 └───────────────────────────────────────────────────────────────────────────────┘
+                                                                     presenter interface │
+                 ┌──────────────────────────── SpaceHoundApp (Obj-C) ───────────────────▼──────┐
+                 │ SHHintOverlayController (NSPanel per screen, CALayers) · SHModeIndicator    │
+                 │ SHSettingsStore (+ keyboardNavigation) · Settings UI · menu bar toggle       │
+                 └──────────────────────────────────────────────────────────────────────────────┘
+```
+
+Three principles drive the design:
+
+1. **The tap callback never blocks on another process.** Today the tap runs on
+   the main run loop and only matches hotkeys, which is cheap. Keyboard
+   Navigation must decide synchronously whether to swallow a key, and that
+   decision depends on accessibility state from *other* processes. A hung
+   app's AX call can block for seconds, the system disables a tap that stalls,
+   and while it stalls every keystroke on the Mac is delayed. So the decision
+   reads a **cached focus snapshot**. AX IPC happens elsewhere, or in a
+   strictly time-bounded fallback.
+2. **The state machine is pure.** Mode transitions, key sequence matching, and
+   hint filtering take plain values in and return plain values out, so they
+   can be unit-tested exhaustively without a Mac UI.
+3. **Rendering stays in AppKit.** Core decides *what* to show. The app
+   draws it through a C-style presenter callback struct, mirroring the
+   existing `daemon::observer` pattern.
+
+---
+
+## 4. Event pipeline
+
+### 4.1 Threads
+
+| Thread | Owns | Notes |
+| --- | --- | --- |
+| **Input thread** (new, `QOS_CLASS_USER_INTERACTIVE`, own `CFRunLoop`) | The active event tap (`keyDown`, `keyUp`, `flagsChanged`, gesture) and a separate **listen-only** tap for `leftMouseDown`/`rightMouseDown`/`otherMouseDown`/`scrollWheel` | Moving the tap off main also protects existing hotkeys from main-thread hiccups (Settings window, AppKit layout) |
+| **AX thread** (new, own `CFRunLoop`) | `AXObserver` run loop sources, focus classification, hint collection, AX actions, scroll animation timer | All AX IPC happens here, with per-app messaging timeouts |
+| **Main thread** | Overlay windows, HUD, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
+
+Moving the tap means `runtime_context::config` is read on the input thread and
+written by `reload_settings` on main. Replace it with an
+`std::atomic<std::shared_ptr<const runtime_config>>` and swap it on reload.
+
+### 4.2 Per-key decision (input thread)
+
+```
+on keyDown(ev):
+  if synthetic(ev)            → pass            // our own posted events
+  if input_suspended          → pass            // shortcut recorder (existing)
+  if matches modifier hotkey  → cancel hint mode; run hotkey; swallow   // existing behaviour
+  if !keynav.active           → pass
+  decision = keynav::engine.on_key(key_input{char, keycode, flags, autorepeat}, snapshot())
+  if decision.swallow: remember keycode in swallowed_set
+  enqueue decision.commands to AX thread
+  return decision.swallow ? nullptr : ev
+
+on keyUp(ev):
+  if keycode ∈ swallowed_set → erase; notify engine (ends continuous scroll); swallow
+  else pass
+```
+
+Swallowing the matching `keyUp` for every swallowed `keyDown` avoids orphan
+key-ups reaching apps. Autorepeat key-downs (`kCGKeyboardEventAutorepeat`) of
+a held scroll key are swallowed and ignored while the continuous-scroll
+animation runs.
+
+`key_input.character` comes from `CGEventKeyboardGetUnicodeString`, which
+honors the current layout and Shift. Events with ⌘/⌃/⌥ never match bindings.
+
+### 4.3 Focus snapshot
+
+```cpp
+struct focus_snapshot {
+  pid_t pid;                       // owner of the system-wide focused element
+  std::string bundle_id;
+  focus_kind kind;                 // text_input | non_text | menu_open | unknown
+  app_rule_result rule;            // enabled | passthrough, pass_keys (resolved incl. URL rules)
+  bool stale;                      // set by mouse-down / app activation until reclassified
+  std::uint64_t generation;
+};
+```
+
+**Revised after Phase 0** ([spike results](keyboard-navigation-spikes.md#spike-3-focus-notifications-and-classification)).
+Focus notifications can lag a keystroke by up to ~50 ms, while a synchronous
+check costs ~0.2 ms (p95 ≤ 0.54 ms). So for every key the engine *might*
+swallow (a bound key with no ⌘/⌃/⌥, outside hint mode), the input thread
+**classifies synchronously**: it reads the system-wide `AXFocusedUIElement`
+and a few attributes, with `AXUIElementSetMessagingTimeout` of **25 ms** on a
+dedicated system-wide element. Keys that can't be swallowed never pay this
+cost.
+
+The snapshot is still published by the AX thread with an atomic `shared_ptr`
+swap. It carries what a single focus read can't: menu-open state, the
+resolved app rule (including the browser URL), and a **circuit breaker**. If a
+synchronous check for a pid times out, the snapshot marks that pid
+`unresponsive` for a few seconds, and its keys use the `uncertainFocus` policy
+(pass through by default) without querying. A hung app therefore delays at
+most one keystroke, by at most 25 ms.
+
+---
+
+## 5. Focus tracking and classification
+
+### 5.1 Tracking
+
+- `NSWorkspaceDidActivateApplicationNotification` (already wrapped in `ns.mm`)
+  → attach an `AXObserver` to the new frontmost pid for
+  `kAXFocusedUIElementChangedNotification`,
+  `kAXFocusedWindowChangedNotification`, `kAXMenuOpenedNotification`,
+  `kAXMenuClosedNotification`, and `kAXUIElementDestroyedNotification`. Detach
+  from the previous pid after a short grace period, so menu-closing
+  notifications still arrive.
+- Out-of-process panels (Spotlight, Raycast, save panels) don't activate their
+  owner. Focus is always read from the **system-wide** element
+  (`AXUIElementCreateSystemWide` → `AXFocusedUIElement`), which follows them.
+  An observer is attached to whatever pid owns that element.
+- Each notification triggers re-classification on the AX thread, which
+  publishes a new snapshot.
+- Menus opened in *other* processes (status items owned by ControlCenter,
+  SystemUIServer, or third-party agents) are detected by a cheap
+  `CGWindowListCopyWindowInfo` check for an on-screen window at the pop-up
+  menu layer, run when the snapshot is reclassified and when `f` is pressed.
+  The codebase already uses window-list checks for overlay detection.
+
+### 5.2 Classification (pure function over an attribute snapshot)
+
+Fetch with one `AXUIElementCopyMultipleAttributeValues` call: `AXRole`,
+`AXSubrole`, `AXEditableAncestor`, and `AXEnabled`.
+
+`text_input` if any of:
+
+- role ∈ {`AXTextField`, `AXTextArea`, `AXComboBox`, `AXSearchField`} or subrole
+  `AXSecureTextField`/`AXSearchField`
+- `AXEditableAncestor` is non-null (Chrome and Firefox set it on inputs and
+  contenteditable; Safari doesn't, but reports those as `AXTextField` or
+  `AXTextArea`)
+
+Phase 0 showed that a settable `AXSelectedTextRange` is a false positive: it is
+settable on Chrome's `<select>`. `AXEditable` was never set in any engine.
+Neither is used. Contenteditable regions report `AXTextArea` in all three
+engines (Firefox adds subrole `AXApplicationGroup`).
+
+`menu_open` if role is `AXMenu`/`AXMenuItem`, or a menu is known open via
+notification or window list.
+
+`unknown` if the focused element can't be read (error, timeout, or the app has
+no AX tree), **or** the element is the application itself with no focused
+child. Games and many custom-drawn apps land here.
+
+`non_text` otherwise.
+
+The classifier takes a plain struct of the fetched attribute values, so unit
+tests cover every role combination with fakes.
+
+### 5.3 App rule resolution
+
+`app_rules::resolve(bundle_id, url) → {mode, pass_keys}`. User rules are
+checked first (URL-specific before app-wide), then built-ins. For URL rules,
+the AX thread reads `AXURL` from the focused window's `AXWebArea` on
+focused-window change and on `AXTitleChanged` (navigation usually changes the
+title) and stores it in the snapshot. URLs are never logged.
+
+---
+
+## 6. Hints
+
+### 6.1 Collection
+
+Collection runs on the AX thread when hint mode starts. Roots, in order:
+
+1. The focused window (`AXFocusedWindow` of the focused app)
+2. The app's `AXMenuBar` (menu bar items only; children of closed menus are skipped)
+3. Any open menu (`AXMenu` elements reachable from the focused element or menu bar, or from the out-of-process menu owner)
+4. Menu bar extras: `AXExtrasMenuBar` of every running app that has one,
+   **kept in a cache** that refreshes in the background on app
+   launch/terminate and every N seconds. Querying ~30 apps on every `f` is too
+   slow
+
+When a menu is open, **only** the menu is hinted. That is what the user is
+looking at, and it keeps labels short.
+
+Traversal is breadth-first with these rules, designed to keep a typical native
+window under ~50 ms and a heavy web page under ~300 ms:
+
+- **Batched attributes**: one `AXUIElementCopyMultipleAttributeValues` per
+  element for `AXRole`, `AXSubrole`, `AXPosition`, `AXSize`, `AXEnabled`,
+  `AXChildren`.
+- **Visibility pruning**: keep a clip rectangle, the intersection of the
+  window frame, the screen, and every ancestor `AXScrollArea`'s frame, and skip
+  subtrees whose frame doesn't intersect it.
+- **Virtualized containers**: for `AXTable`, `AXOutline`, `AXList`, and
+  `AXBrowser`, use `AXVisibleRows`/`AXVisibleChildren`/`AXVisibleCells`
+  instead of `AXChildren`. Never walk a 50,000-row table.
+- **Web areas**: for `AXWebArea`, use the parameterized attribute
+  `AXUIElementsForSearchPredicate` (the API VoiceOver uses). Pass one call
+  with an **array** of search keys (link, button, control, text field,
+  checkbox, radio group, keyboard-focusable), plus `AXVisibleOnly: true` and a
+  result limit. Do not walk into the web area. In Phase 0 this took 28 ms
+  (Safari) and 40 ms (Chrome) for 600–1,100 visible targets, versus 200+ ms
+  for a walk. **Firefox ignores `AXVisibleOnly` and the limit** and returns
+  every match, so always filter by frame, and dedupe with a hash set (182 ms
+  on the heavy page). Fall back to the tree walk if the attribute is
+  unsupported.
+- **Tables and outlines**: hint the visible **rows** only, plus buttons and
+  disclosure triangles inside them. Finder's name cells are `AXTextField`s and
+  would otherwise double every hint.
+- **No parallel walking.** Phase 0 measured no gain: an app answers AX
+  requests on its main thread, so requests to one app serialize.
+- **Budgets**: per-app messaging timeout 250 ms, an overall deadline (~600 ms),
+  and a cap (~1,500 targets). Whatever has been collected when a budget hits
+  is shown.
+
+### 6.2 What counts as actionable
+
+- Roles: `AXButton`, `AXLink`, `AXCheckBox`, `AXRadioButton`,
+  `AXPopUpButton`, `AXMenuButton`, `AXMenuItem`, `AXMenuBarItem`,
+  `AXDisclosureTriangle`, `AXTextField`, `AXTextArea`, `AXComboBox`,
+  `AXSearchField`, `AXSlider`, `AXIncrementor`, `AXRow`/`AXCell` inside
+  visible tables, `AXTab`-subrole radio buttons, and `AXDockItem` (future).
+- Native elements of other roles that advertise `AXPress`, `AXPick`,
+  `AXConfirm`, or `AXOpen`.
+- **Web content** uses the role allowlist plus the predicate's
+  keyboard-focusable results (which catch `tabindex` elements), **never
+  advertised actions**. In Phase 0, Chrome advertised no actions at all on web
+  links, checkboxes and text areas, and Firefox advertised `AXPress` on every
+  static text node.
+- Excluded: `AXEnabled == false`, zero-sized or fully clipped elements, and
+  the overlay's own windows.
+- **Dedup**: drop descendants of an actionable web link (its text and image
+  children). Among elements with nearly identical frames (±2 pt), keep the
+  outermost actionable one.
+
+### 6.3 Labels
+
+Use Vimium's algorithm: generate a prefix-free set by repeatedly expanding the
+first label in a queue with every hint character until there are enough
+labels, so lengths differ by at most one. Sort targets in reading order (row
+bucketing by Y, then X) and assign labels in that order. This is a pure
+function and fully unit-tested.
+
+### 6.4 Activation
+
+Activation runs on the AX thread after the overlay is hidden (§2.4 has the
+table). Implementation notes:
+
+- **Focus a text input**: set `AXFocused = true`. Then confirm by re-reading
+  the system-wide focused element. If focus didn't move (common for some web
+  inputs), fall back to a synthetic click at the element's center.
+- **Press**: `AXPress`, even when the element doesn't advertise it (Chrome web
+  links advertise nothing). If it returns an error, or nothing observable
+  changes, fall back to a synthetic click. Phase 3 must confirm which applies
+  to Chrome links.
+- **New tab (`F`)**: synthetic ⌘-click (or ⌘⇧-click) at the element's center.
+  `AXPress` cannot carry modifiers.
+- **Chained hints**: after activating a menu bar item, pop-up button, menu
+  button, submenu item, or status item, wait (≤300 ms) for
+  `kAXMenuOpenedNotification` or a pop-up-layer window and then re-enter hint
+  mode on that menu.
+- **Synthetic events** use the existing marked `CGEventSource`
+  (`synthetic_event_marker`), so the tap ignores them.
+- **JS-only clickable elements** (a `div` with a click handler and no role) may
+  not appear in the AX tree at all. This is a known gap versus Vimium,
+  documented in the README.
+
+### 6.5 Chromium and Electron
+
+Chromium and Electron only build a full accessibility tree when they believe
+assistive technology is running. On activation of such an app (detected by the
+presence of `Electron Framework.framework` or `Chromium Embedded
+Framework.framework` in the bundle, plus a list of Chromium browser bundle
+ids), set `AXManualAccessibility = true` on the application element. This is
+the attribute Electron documents for exactly this purpose. Phase 0 confirmed
+it's required: Obsidian exposed only its 3 window buttons until it was set,
+and 89 targets afterwards. Firefox rejects it (−25205) and doesn't need it.
+Avoid
+`AXEnhancedUserInterface`: it is known to break window animations and
+positioning, and window managers have hit those bugs. Use it only if the spike
+shows a Chromium browser ignores `AXManualAccessibility`, and then only while
+hints are being collected.
+
+Cost: enabling the tree adds renderer CPU and memory. The
+`enableChromiumAccessibility` setting lets users opt out, at the price of
+hints and focus detection degrading in those apps.
+
+### 6.6 Overlay (app side)
+
+- One borderless, transparent `NSPanel` per screen that has targets:
+  `NSWindowStyleMaskNonactivatingPanel`, `ignoresMouseEvents = YES`, level
+  `kCGAssistiveTechHighWindowLevel` (above pop-up menus and the menu bar),
+  `collectionBehavior` = can join all Spaces + full-screen auxiliary +
+  stationary, and hidden from accessibility. Shown with `orderFrontRegardless`,
+  so **SpaceHound never activates and the target app never loses focus or its
+  open menu**.
+- Each hint is a `CALayer` with a `CATextLayer`: Vimium-style yellow gradient,
+  1 pt border, bold monospaced uppercase, and typed prefix dimmed. A thousand
+  layers render in well under a frame.
+- AX frames use top-left-origin global coordinates. Convert to each
+  `NSScreen`'s bottom-left-origin space using the primary screen height.
+- Panels are created once and reused. Showing hints is a layer update plus
+  `orderFrontRegardless`.
+
+Presenter interface (core → app), C-style like `daemon::observer`:
+
+```cpp
+namespace spacehound::keynav {
+struct hint_view { CGRect frame; std::string label; };
+struct presenter {
+  void (*show_hints)(const hint_view *hints, std::size_t count, void *ctx);
+  void (*update_filter)(std::string_view typed, void *ctx);   // dims prefix, hides non-matches
+  void (*hide_hints)(void *ctx);
+  void (*show_indicator)(indicator kind, std::string_view text, CGRect near, void *ctx);
+  void (*hide_indicator)(void *ctx);
+  void *context = nullptr;
+};
+}
+```
+
+Core dispatches these onto the main queue. The app never calls back into AX.
+
+---
+
+## 7. Scrolling design
+
+### 7.1 Target resolution (AX thread)
+
+1. Walk up from the focused element to the nearest `AXScrollArea` (or
+   `AXWebArea`, whose own scroll area is its parent).
+2. Otherwise, find visible `AXScrollArea`s in the focused window (same pruned
+   traversal, max depth ~12) and pick the **largest by visible area**.
+3. With no `AXScrollArea` (Electron apps, terminals such as kitty), target the
+   largest `AXWebArea`, else the window's centre.
+4. Cache per `(pid, window)` until a focus or window change.
+
+### 7.2 Delivery
+
+**Decided in Phase 0** ([spike results](keyboard-navigation-spikes.md#spike-1-scroll-delivery)):
+**location-tagged scroll events**. Use `CGEventCreateScrollWheelEvent2` in
+pixel units, `CGEventSetLocation` to the target area's centre, and post at the
+HID tap from SpaceHound's marked event source. The cursor never moves. This
+scrolled the right area in Safari, Chrome, Firefox, TextEdit and Finder with
+the cursor parked elsewhere. In Chrome it also scrolled a nested
+`overflow: auto` box rather than the page. `CGEventPostToPid` had no effect
+anywhere. Warp-and-restore also works but isn't needed.
+
+`gg`/`G`: when the scroll area's `AXVerticalScrollBar` has a settable
+`AXValue` (Safari, TextEdit, Finder), set it to 0 or 1, which is exact and
+instant. Chrome and Firefox expose no page scroll bar, so post a large
+phased scroll instead.
+
+### 7.3 Animation
+
+A display-synced timer on the AX thread posts pixel-delta scroll events with
+proper `kCGScrollWheelEventScrollPhase` began/changed/ended values and
+`kCGScrollWheelEventIsContinuous`. **Phases are required, not cosmetic.** In
+Phase 0, AppKit (TextEdit, Finder) ignored small non-phased pixel deltas
+almost entirely, while phased events scrolled correctly everywhere. With
+phases, `NSScrollView` treats the scroll like trackpad input, including
+rubber-banding at the edges. Each step uses ease-out over ~100 ms. A held key
+runs at constant velocity (`scrollStep` × ~12 per second, matching key-repeat
+feel) until key-up, then eases out over ~120 ms.
+
+---
+
+## 8. Implementation plan
+
+Each phase is shippable behind `keyboardNavigation.enabled` (default off) and
+goes out through the existing beta channel first.
+
+### Phase 0: Spikes (de-risk before committing to the design) — ✅ done
+
+Results: [keyboard-navigation-spikes.md](keyboard-navigation-spikes.md). The
+exit criteria are met, and the design sections above are updated. The probe
+lives in `spacehound-core/examples/keynav_probe/`. Items the spikes couldn't
+cover are listed at the end of the results doc, each assigned to a later
+phase. The original plan:
+
+1. **Scroll delivery**: A vs. B (§7.2) across Finder, Mail, Safari, Chrome,
+   Firefox, Slack, System Settings, and Preview. Record which apps route by
+   event location.
+2. **AX traversal performance**: time to collect actionable elements in
+   Finder, Mail, System Settings, Xcode, Safari and Chrome (on github.com and
+   a news site), and Slack. Compare a tree walk, batched attributes, and
+   `AXUIElementsForSearchPredicate`. Determine the actionable signal for web
+   content per engine (does Chromium put `AXPress` on everything?).
+3. **Focus notifications**: latency and reliability of
+   `AXFocusedUIElementChanged` per app class. Does Chromium/Electron need
+   `AXManualAccessibility` before it sends them? What does the system-wide
+   focus report for Spotlight, Raycast, and the Save panel?
+4. **Overlay over menus**: confirm a non-activating panel at the assistive-tech
+   level can be ordered front while another process tracks an `NSMenu`
+   without dismissing it, and that `AXPress` on menu items works during
+   tracking.
+5. **Tap on a background thread**: confirm the existing hotkeys and fast swipe
+   behave identically with the tap on its own run-loop thread.
+
+**Exit criteria**: a chosen scroll mechanism, measured hint-collection times
+under the §6.1 budgets on the test matrix (or a revised budget and UX, such as
+a "collecting…" indicator), and confirmed menu hinting.
+
+### Phase 1: Foundations
+
+| Area | Work |
+| --- | --- |
+| Settings (core) | `settings::keynav_settings` in `settings::document`; parse/validate per §2.10; tests in `settings_tests.cpp` |
+| Settings (app) | `SHSettingsStore`: defaults, read/write of `keyboardNavigation`, the new hotkey ids and section in `known_hotkeys` |
+| Schema docs | Update `spacehound-core/docs/settings-json-schema.md` |
+| Input thread | **First task**: move the tap to a dedicated thread and verify the existing hotkeys and fast swipe there (Phase 0 showed a main-thread stall loses keystrokes). Atomic config swap; add `keyUp`/`flagsChanged` to the mask; add a listen-only mouse tap; `swallowed_set` bookkeeping |
+| AX thread | Thread + run loop + work queue; per-app messaging timeouts |
+| `ax.hpp` | Add focused-UI-element, parent, enabled, URL, editable, visible-rows/children constants; `copy_multiple_attribute_values`; `set_messaging_timeout`; parameterized-attribute helper; `AXObserver` convenience for per-pid notifications |
+| Focus tracker | Observers, system-wide focus, classifier (pure), snapshot publishing, stale/bounded-sync path |
+| App rules | Built-in table, user rules, prefix and URL glob matching (pure, tested) |
+| Engine | `keynav::engine` state machine (modes, pending prefixes, `i`/`Esc`, passKeys); keymap with prefix trie; collision validation |
+| Hotkeys | `keynav_toggle`, `keynav_exit_text_field` |
+| Logging | New `keyboard-navigation` category in `SHLogging` and `internal/logging.hpp`. **Never log typed characters, element titles, labels, or URLs**: only modes, counts, timings, and error codes |
+
+Deliverable: modes switch correctly (verified by tests and debug logging), and
+nothing visible changes yet.
+
+### Phase 2: Scrolling
+
+- Scroll target resolution and caching; delivery mechanism from Phase 0
+- Smooth and continuous scroll animator with key-up handling
+- Bindings `j k h l d u gg G`; hotkeys `keynav_scroll_down/up`
+- Deliverable: scroll anywhere outside text fields; terminals scroll with ⌥J/⌥K
+
+### Phase 3: Link hints in the focused window
+
+- `hint_collector` (native + web paths, pruning, budgets, dedup)
+- `hint_labels` (pure)
+- Overlay: `SHHintOverlayController`, presenter wiring, coordinate conversion,
+  multi-display
+- Hint-mode input: filtering, backspace, `Esc`, buffering during collection,
+  cancellation on mouse, app switch, or hotkey
+- Activation semantics (§2.4) and fallbacks; `F` ⌘-click; cursor restore
+- Chromium/Electron `AXManualAccessibility`
+- Hotkeys `keynav_hints`, `keynav_hints_new_tab`
+
+### Phase 4: Menus and status items
+
+- Menu mode (`j`/`k` → arrows, `f` on menu items)
+- Menu bar items as hint roots; chained hints after opening a menu
+- Menu bar extras cache and hinting; out-of-process menu detection
+- URL-based app rules for browsers, with built-in rules for Google
+  Docs/Sheets/Slides and Figma
+
+### Phase 5: Settings UI, docs, release
+
+- Settings window section (or tabbed window): toggles, hint characters, key
+  bindings table, app rules table with built-ins
+- Menu bar **Keyboard Navigation** toggle item and off-state glyph; mode HUD
+- README section (bindings, modes, app rules, known limitations),
+  `DEVELOPMENT.md` architecture update, release notes
+- First-run notice when the feature is enabled, explaining insert mode, `i`,
+  and the toggle hotkey
+
+### Phase 6: Extras (pick by demand)
+
+- `?` help overlay listing active bindings
+- `gi`, `yf`, `H`/`L`, `gt`/`gT`, `/`, counts (`5j`)
+- Hint variants: right-click (`AXShowMenu`), hover (move the cursor), and
+  filter-by-text (type an element's title instead of its label)
+- **Window hints** (`gw`): label every visible window across apps and
+  displays, tying into SpaceHound's window-focus feature; Dock hints
+- ASCII-layout fallback for non-Latin input sources
+- Visual/caret mode for selecting text
+
+### New and changed files
+
+```
+spacehound-core/include/spacehound/keynav.hpp        public engine API, presenter, settings view
+spacehound-core/lib/keynav/engine.cpp                state machine (pure)
+spacehound-core/lib/keynav/keymap.cpp                bindings, prefix trie, validation (pure)
+spacehound-core/lib/keynav/app_rules.cpp             built-ins + user rules (pure)
+spacehound-core/lib/keynav/classify.cpp              focus classification (pure)
+spacehound-core/lib/keynav/focus_tracker.cpp         AX observers, snapshot
+spacehound-core/lib/keynav/hint_collector.cpp        AX traversal
+spacehound-core/lib/keynav/hint_labels.cpp           label generation (pure)
+spacehound-core/lib/keynav/actions.cpp               press/focus/click/⌘-click, cursor restore
+spacehound-core/lib/keynav/scroller.cpp              target resolution, delivery, animation
+spacehound-core/lib/keynav/ax_thread.cpp             AX thread + work queue
+spacehound-core/lib/daemon.cpp                       input thread, tap mask, keynav routing, atomic config
+spacehound-core/lib/settings.cpp + settings.hpp      keyboardNavigation parsing
+spacehound-core/include/spacehound/ax.hpp            new attributes/helpers
+spacehound-core/examples/keynav_probe.cpp            Phase 0 spikes / diagnostics
+spacehound-core/tests/keynav_*_tests.cpp             engine, keymap, app_rules, classify, labels
+SpaceHoundApp/Sources/SHHintOverlayController.{h,mm}
+SpaceHoundApp/Sources/SHModeIndicator.{h,m}
+SpaceHoundApp/Sources/SHKeyNavSettingsView.{h,mm}    (or split SHSettingsWindowController into tabs)
+SpaceHoundApp/Sources/SHSettingsStore.mm             new fields + hotkey ids
+SpaceHoundApp/Sources/SHRuntimeHost.mm               presenter wiring
+SpaceHoundApp/Sources/AppDelegate.m                  menu toggle item, off glyph
+project.yml                                          add keynav sources to the app target
+spacehound-core/CMakeLists.txt, tests/CMakeLists.txt
+```
+
+---
+
+## 9. Testing
+
+**Unit tests (GoogleTest, `-L unit`)**, the bulk of the coverage, all
+without a UI:
+
+- `keynav_engine_tests`: every mode transition, including: bound vs. unbound
+  keys; Shift handling; modifier keys never matching; `g` → `gg` and `g` →
+  other key; `i`/`Esc`; passKeys; hint filtering, backspace, unique-match
+  activation, buffering during collection; cancellation causes; `keyUp`
+  pairing; stale snapshot → uncertain policy.
+- `keynav_keymap_tests`: parsing, collisions (`g` vs. `gg`), unknown ids, empty
+  lists.
+- `keynav_app_rules_tests`: exact, prefix, and URL glob matching; user
+  overrides built-in; URL rule precedence.
+- `keynav_classify_tests`: attribute fixtures for native fields, web inputs,
+  contenteditable, menus, AX errors, and app-level focus.
+- `keynav_hint_labels_tests`: prefix-freeness, length balance, reading order,
+  custom alphabets, 1 and 1,000+ targets.
+- `settings_tests`: defaults when absent, validation errors, round trip.
+
+**Live tests** (`live_system_tests.cpp`, opt-in): open a TextEdit document and
+a local HTML fixture in Safari (links, inputs, a contenteditable, an iframe, a
+long scrollable page, a `select`). Assert hint collection finds the expected
+counts within budget and that focus classification flips on field focus.
+
+**Manual compatibility matrix**, recorded in `PRODUCTION_READINESS.md`:
+Finder, Mail, Notes, Messages, System Settings, Xcode, Preview, Safari,
+Chrome, Firefox, Arc, Slack, Discord, VS Code, Terminal, iTerm2, Ghostty,
+Spotlight, Raycast, Save panel, menu bar menus, context menus, and status
+items. Also multiple displays and a full-screen Space. Check every one on each
+supported macOS version.
+
+**Performance**: `keynav_probe --bench` prints p50/p95 collection time per
+app. Track it before and after changes.
+
+---
+
+## 10. Risks
+
+| Risk | Mitigation |
+| --- | --- |
+| Eating a keystroke the user meant to type | Pass through whenever uncertain. Bounded synchronous recheck. Passthrough built-ins. `i`. Toggle hotkey |
+| Tap stall slows all typing system-wide | No AX in the tap except the 25 ms bounded path. Tap on its own thread. Existing re-enable-on-timeout logic |
+| Slow hint collection on heavy pages | Search predicate (measured 28–182 ms on a 6,000-control page), visible rows, budgets, key buffering |
+| Web apps with their own single-key shortcuts (Gmail, Docs, Figma) | URL-based app rules, built-in rules for the worst offenders, `passKeys` |
+| Chromium/Electron accessibility overhead and side effects | `AXManualAccessibility` only, never `AXEnhancedUserInterface` by default, plus a user opt-out |
+| Synthetic scroll mis-routing | Resolved in Phase 0: location-tagged events route correctly in every app tested |
+| Private-ish attributes (`AXManualAccessibility`, search predicates) changing | Feature-detect at runtime and degrade to the tree walk |
+| Privacy: the feature sees every keystroke | Already true for hotkeys. Keys are classified and discarded, never stored or logged. Document this in the README |
+
+---
+
+## 11. Open questions
+
+1. **Default state.** Recommended: **off** for existing users on update (bare
+   `j`/`k` suddenly scrolling would surprise them), with a one-time "New:
+   Keyboard Navigation" prompt. Should new installs also start off?
+2. **Leaving a text field.** Recommended: a hotkey (`keynav_exit_text_field`,
+   suggested ⌥⎋, unbound by default), with plain `Esc` left to the app. Would
+   you rather have Vimium's behavior, where `Esc` in a text field also leaves
+   it (consumed or passed through)?
+3. **Default toggle and hint hotkeys.** ⌥V / ⌥F / ⌥⇧F / ⌥J / ⌥K fit
+   SpaceHound's ⌥ convention, but ⌥F collides with `forward-word` for
+   terminal users who enable Option-as-Meta. Keep these, or pick something
+   else?
+4. **Should `f` include the Dock** (via its `AXList` of `AXDockItem`s) in
+   v1, or wait for Phase 6 window hints?
+5. **Settings window**: split into tabs as part of Phase 5, or add a section to
+   the current single page?
+6. **Hint style**: Vimium yellow, or a SpaceHound look that adapts to light/dark
+   mode?
