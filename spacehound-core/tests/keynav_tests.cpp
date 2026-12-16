@@ -677,6 +677,56 @@ TEST(keynav_tests, hint_input_buffers_keys_while_collecting) {
   EXPECT_FALSE(step.swallow);
 }
 
+TEST(keynav_tests, hint_input_on_a_menu_lets_directions_through) {
+  keynav::hint_input input;
+  input.begin();
+  input.set_menu(true, U"jkhl");
+  // During collection a direction already moves; a label key is buffered.
+  EXPECT_TRUE(input.on_key_down(key(U'j', 38)).through);
+  EXPECT_TRUE(input.on_key_down(key(U's', 1)).swallow);
+  EXPECT_EQ(input.set_labels({U"sa", U"sd", U"a"}).outcome, keynav::hint_outcome::update);
+
+  auto step = input.on_key_down(key(U'k', 40));
+  EXPECT_TRUE(step.through);
+  EXPECT_FALSE(step.swallow);
+  EXPECT_TRUE(input.active());
+  EXPECT_EQ(input.typed(), U"s");  // the typed prefix stays
+  auto repeat = key(U'k', 40);
+  repeat.autorepeat = true;
+  EXPECT_TRUE(input.on_key_down(repeat).through);
+  EXPECT_FALSE(input.on_key_up(40));  // its up goes on too
+  step = input.on_key_down(key(U'd', 2));
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::activate);
+  EXPECT_EQ(step.index, 1U);
+}
+
+TEST(keynav_tests, hint_input_on_a_menu_passes_other_keys) {
+  keynav::hint_input input;
+  for (const auto &[character, code] : std::vector<std::pair<char32_t, std::uint16_t>>{
+           {U'\r', 36}, {0, keynav::escape_key_code}, {U'x', 7}, {U'J', 38}}) {
+    input.begin();
+    input.set_menu(true, U"jkhl");
+    (void)input.set_labels({U"sa", U"sd", U"a"});
+    const auto step = input.on_key_down(key(character, code));
+    EXPECT_FALSE(step.swallow) << code;
+    EXPECT_FALSE(step.through) << code;
+    EXPECT_EQ(step.outcome, keynav::hint_outcome::cancel) << code;
+    EXPECT_FALSE(input.active());
+    EXPECT_FALSE(input.on_key_up(code));
+  }
+  // A label key that matches nothing is still ignored, as off a menu.
+  input.begin();
+  input.set_menu(true, U"jkhl");
+  (void)input.set_labels({U"sa", U"sd", U"a"});
+  EXPECT_TRUE(input.on_key_down(key(U'd', 2)).swallow);
+  EXPECT_TRUE(input.active());
+  // Off a menu, j is an ordinary key.
+  input.begin();
+  (void)input.set_labels({U"sa", U"sd"});
+  EXPECT_FALSE(input.on_key_down(key(U'j', 38)).through);
+  EXPECT_TRUE(input.active());
+}
+
 TEST(keynav_tests, hint_input_cancels) {
   keynav::hint_input input;
   input.begin();

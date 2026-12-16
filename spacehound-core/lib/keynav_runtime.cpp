@@ -516,11 +516,19 @@ void controller::set_hint_presenter(const daemon::hint_presenter &presenter) {
 
 void controller::start_hints(bool new_tab, const runtime_settings &settings) {
   status_items_.start();  // in case no key came first (a hint hotkey)
+  // The single keys that move through a menu (menu mode's arrow keys).
+  std::u32string directions;
+  for (const auto &bound : settings.keys.bindings()) {
+    if (bound.keys.size() == 1 && menu_arrow_key_code(bound.act) != 0) {
+      directions.push_back(bound.keys.front());
+    }
+  }
   hints_.start(new_tab, hint_settings{.characters = settings.hint_characters,
                                       .chromium_accessibility = settings.chromium_accessibility,
                                       .new_tab_in_background = settings.new_tab_in_background,
                                       .restore_cursor = settings.restore_cursor_after_click,
-                                      .status_items = status_items_.snapshot()});
+                                      .status_items = status_items_.snapshot(),
+                                      .menu_directions = std::move(directions)});
   status_items_.refresh();  // for the next session: this one has its snapshot
 }
 

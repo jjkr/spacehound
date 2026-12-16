@@ -134,6 +134,9 @@ void hint_input::begin() {
   labels_.clear();
   typed_.clear();
   buffered_.clear();
+  menu_ = false;
+  directions_.clear();
+  alphabet_.clear();
 }
 
 void hint_input::end() {
@@ -141,6 +144,17 @@ void hint_input::end() {
   labels_.clear();
   typed_.clear();
   buffered_.clear();
+  menu_ = false;
+  directions_.clear();
+  alphabet_.clear();
+}
+
+void hint_input::set_menu(bool menu, std::u32string directions) {
+  if (state_ == state::idle) {
+    return;
+  }
+  menu_ = menu;
+  directions_ = menu ? std::move(directions) : std::u32string{};
 }
 
 auto hint_input::set_labels(std::vector<std::u32string> labels) -> hint_step {
@@ -152,6 +166,14 @@ auto hint_input::set_labels(std::vector<std::u32string> labels) -> hint_step {
     return {.outcome = hint_outcome::cancel};
   }
   labels_ = std::move(labels);
+  alphabet_.clear();
+  for (const auto &label : labels_) {
+    for (const char32_t character : label) {
+      if (alphabet_.find(character) == std::u32string::npos) {
+        alphabet_.push_back(character);
+      }
+    }
+  }
   state_ = state::showing;
   hint_step result;
   auto buffered = std::move(buffered_);
@@ -180,6 +202,19 @@ auto hint_input::on_key_down(const key_event &event) -> hint_step {
   if (event.command || event.control) {
     end();
     return {.swallow = false, .outcome = hint_outcome::cancel};
+  }
+  if (menu_) {
+    if (!event.option && event.character != 0 && directions_.find(event.character) != std::u32string::npos) {
+      return {.through = true};  // autorepeats too: the engine holds the key
+    }
+    const bool label_key =
+        event.key_code == backspace_key_code ||
+        (!event.option && event.character >= U' ' &&
+         (state_ == state::collecting || alphabet_.find(to_lower(event.character)) != std::u32string::npos));
+    if (event.key_code == escape_key_code || !label_key) {
+      end();
+      return {.swallow = false, .outcome = hint_outcome::cancel};
+    }
   }
   swallowed_downs_.insert(event.key_code);
   if (event.autorepeat) {

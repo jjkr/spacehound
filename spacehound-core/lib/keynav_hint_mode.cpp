@@ -30,6 +30,21 @@ const char *const kind_names[] = {"press", "link", "text-input", "select"};
 constexpr auto menu_wait = std::chrono::milliseconds{300};
 constexpr auto menu_poll = std::chrono::milliseconds{10};
 constexpr auto menu_settle = std::chrono::milliseconds{20};
+// After a direction key on a hinted menu: when to look whether it opened or
+// closed a submenu (and hint the menus anew).
+constexpr auto submenu_check = std::chrono::milliseconds{150};
+
+// The hint characters without the menu's direction keys, unless that leaves
+// too few to make labels with.
+auto menu_characters(const hint_settings &settings) -> std::u32string {
+  std::u32string result;
+  for (const char32_t character : settings.characters) {
+    if (settings.menu_directions.find(character) == std::u32string::npos) {
+      result.push_back(character);
+    }
+  }
+  return result.size() >= 2 ? result : settings.characters;
+}
 
 auto menu_window_numbers() -> std::vector<CGWindowID> {
   std::vector<CGWindowID> result;
@@ -57,6 +72,10 @@ struct hint_mode::state final {
   std::vector<hint_target> targets;
   bool new_tab = false;
   hint_settings settings;
+  // The menu windows hinted in a menu session, and whether a check for a
+  // submenu that came or went is already queued.
+  std::vector<CGWindowID> menu_windows;
+  bool submenu_check_queued = false;
 
   // AX queue only.
   collector_state collector;
@@ -139,7 +158,7 @@ void run_after(dispatch_queue_t queue, state_ptr state, std::chrono::millisecond
                    });
 }
 
-void begin_session(const state_ptr &self, bool new_tab, const hint_settings &settings);
+void begin_session(const state_ptr &self, bool new_tab, const hint_settings &settings, bool menu);
 
 // After a target that may open a menu: looks for a menu window that was not
 // open before, every menu_poll until menu_wait has passed, without holding
@@ -165,7 +184,7 @@ void watch_for_menu(const state_ptr &self, std::shared_ptr<menu_watch> watch, st
       os_log_info(diagnostics::keyboard_navigation_log(), "Menu opened; hinting it (wait-ms=%{public}.1f)", waited);
       auto chained = watch->settings;
       chained.status_items.reset();
-      begin_session(owner, false, chained);
+      begin_session(owner, false, chained, true);
       return;
     }
     for (const auto number : menu_window_numbers()) {
@@ -235,12 +254,13 @@ auto hint_mode::active() const -> bool {
 }
 
 void hint_mode::start(bool new_tab, const hint_settings &settings) {
-  begin_session(state_, new_tab, settings);
+  // Known now, so direction keys pressed during collection already move.
+  begin_session(state_, new_tab, settings, !detail::menu_windows().empty());
 }
 
 namespace {
 
-void begin_session(const state_ptr &state, bool new_tab, const hint_settings &settings) {
+void begin_session(const state_ptr &state, bool new_tab, const hint_settings &settings, bool menu) {
   std::uint64_t session = 0;
   {
     const std::lock_guard lock{state->mutex};
@@ -249,6 +269,9 @@ void begin_session(const state_ptr &state, bool new_tab, const hint_settings &se
       state->hide();
     }
     state->input.begin();
+    state->input.set_menu(menu, settings.menu_directions);
+    state->menu_windows.clear();
+    state->submenu_check_queued = false;
     state->targets.clear();
     state->new_tab = new_tab;
     state->settings = settings;
@@ -260,6 +283,7 @@ void begin_session(const state_ptr &state, bool new_tab, const hint_settings &se
     auto collected = collect_hints(self->collector, collect_options{.chromium_accessibility = settings.chromium_accessibility,
                                                                     .status_items = settings.status_items});
     const double ms = std::chrono::duration<double, std::milli>(clock::now() - start).count();
+    auto shown_menus = collected.menus ? menu_window_numbers() : std::vector<CGWindowID>{};
     os_log_info(diagnostics::keyboard_navigation_log(),
                 "Hints collected (targets=%{public}lu nodes=%{public}lu web=%{public}lu predicate=%{public}d "
                 "capped=%{public}d menus=%{public}d menu-bar=%{public}lu status=%{public}lu ms=%{public}.1f)",
@@ -287,7 +311,9 @@ void begin_session(const state_ptr &state, bool new_tab, const hint_settings &se
         }
         return;
       }
-      auto labels = generate_labels(collected.targets.size(), self->settings.characters);
+      self->input.set_menu(collected.menus, self->settings.menu_directions);
+      auto labels = generate_labels(collected.targets.size(),
+                                    collected.menus ? menu_characters(self->settings) : self->settings.characters);
       if (self->presenter.show_hints != nullptr) {
         std::vector<daemon::hint_view> views;
         views.reserve(labels.size());
@@ -302,6 +328,7 @@ void begin_session(const state_ptr &state, bool new_tab, const hint_settings &se
         self->presenter.show_hints(views.data(), views.size(), self->presenter.context);
       }
       self->targets = std::move(collected.targets);
+      self->menu_windows = std::move(shown_menus);
       const auto step = self->input.set_labels(std::move(labels));  // replays buffered keys
       chosen = self->apply(step);
       new_tab = self->new_tab;
@@ -310,6 +337,32 @@ void begin_session(const state_ptr &state, bool new_tab, const hint_settings &se
     if (chosen) {
       activate(self, std::move(*chosen), new_tab, session_settings);
     }
+  });
+}
+
+// Callers hold `mutex`.
+void check_submenus(const state_ptr &state, std::uint64_t session) {
+  run_after(state->ax_queue, state, submenu_check, [session](state_ptr &self) {
+    const auto now = menu_window_numbers();
+    hint_settings settings;
+    {
+      const std::lock_guard lock{self->mutex};
+      self->submenu_check_queued = false;
+      if (self->session != session || !self->input.active() || !self->input.menu()) {
+        return;
+      }
+      auto sorted_now = now;
+      auto sorted_shown = self->menu_windows;
+      std::ranges::sort(sorted_now);
+      std::ranges::sort(sorted_shown);
+      if (sorted_now == sorted_shown || now.empty()) {
+        return;  // the same menus (or none: the session ends on its own)
+      }
+      settings = self->settings;
+    }
+    os_log_debug(diagnostics::keyboard_navigation_log(), "Menus changed; hinting them anew");
+    settings.status_items.reset();
+    begin_session(self, false, settings, true);
   });
 }
 
@@ -332,6 +385,15 @@ auto hint_mode::on_key(const key_event &event) -> std::optional<bool> {
       return std::nullopt;
     }
     const auto step = state_->input.on_key_down(event);
+    if (step.through) {
+      // A direction key on a menu: menu mode moves the highlight. If it
+      // opened or closed a submenu, the menus are hinted anew.
+      if (!state_->submenu_check_queued && !state_->input.collecting()) {
+        state_->submenu_check_queued = true;
+        check_submenus(state_, state_->session);
+      }
+      return std::nullopt;
+    }
     swallow = step.swallow;
     chosen = state_->apply(step);
     new_tab = state_->new_tab;

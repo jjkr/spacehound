@@ -64,6 +64,9 @@ struct hint_step final {
   bool swallow = false;
   hint_outcome outcome = hint_outcome::none;
   std::size_t index = 0;
+  // Not for hint mode (a direction key in a menu session): the key goes on
+  // to the engine, and the labels stay.
+  bool through = false;
 
   [[nodiscard]] auto operator==(const hint_step &) const -> bool = default;
 };
@@ -74,9 +77,18 @@ inline constexpr std::uint16_t backspace_key_code = 51;
 // they are replayed. Every key-down in hint mode is swallowed except chords
 // with ⌘ or ⌃, which end hint mode and pass (⌘Tab, ⌃←). The key-ups of
 // swallowed key-downs are swallowed too, even after hint mode ends.
+//
+// In a menu session the direction keys go through (the menu moves while the
+// labels stay up; menu labels never use those keys), and any other key that
+// is not part of a label ends hint mode and passes, so Return chooses the
+// highlighted item and Esc closes the menu.
 class hint_input final {
  public:
   void begin();
+  // After begin(): whether this session hints a menu, and the keys bound to
+  // the four directions there.
+  void set_menu(bool menu, std::u32string directions = {});
+  [[nodiscard]] auto menu() const -> bool { return menu_; }
   // Ends hint mode (no outcome); swallowed key-downs still swallow their ups.
   void end();
   // The collected labels, in target order. Applies buffered keys. Empty
@@ -103,6 +115,9 @@ class hint_input final {
   std::u32string typed_;
   std::vector<key_event> buffered_;
   std::unordered_set<std::uint16_t> swallowed_downs_;
+  bool menu_ = false;
+  std::u32string directions_;
+  std::u32string alphabet_;  // the characters the labels use
 };
 
 }  // namespace spacehound::keynav

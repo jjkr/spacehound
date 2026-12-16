@@ -1221,11 +1221,57 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
     shows = hint_counts_now().shows;
     expect("menu mode: f (swallowed)", press(kVK_ANSI_F), false);
     check("menu mode: f hints the menu", wait_for_shows(shows, 1.0) && hint_counts_now().labels == 3, labels());
-    expect("menu mode: esc ends hints (swallowed)", press(kVK_Escape), false);
-    check("menu mode: and the menu stays open", menu_open(), "");
+    {
+      const std::lock_guard lock{g_hints.mutex};
+      bool clean = true;
+      for (const auto &view : g_hints.views) {
+        clean = clean && view.label.find_first_of("hjkl") == std::string::npos;
+      }
+      check("menu hints: no label uses h/j/k/l", clean, "");
+    }
+    int hides = hint_counts_now().hides;
+    expect("menu hints: j moves (swallowed)", press(kVK_ANSI_J), false);
+    expect("menu hints: j again", press(kVK_ANSI_J), false);
+    check("menu hints: and the labels stay", hint_counts_now().hides == hides, "");
+    expect("menu hints: return passes", press(kVK_Return), true);
+    pump(0.3);
+    check("menu hints: return chose the highlighted Second", title() == "KN fixture: Second" && !menu_open(),
+          title());
+    check("menu hints: and ended hint mode", hint_counts_now().hides > hides, "");
     close_menus();
+
+    open_actions();
+    shows = hint_counts_now().shows;
+    press(kVK_ANSI_F);
+    wait_for_shows(shows, 1.0);
+    hides = hint_counts_now().hides;
+    expect("menu hints: esc passes", press(kVK_Escape), true);
     pump(0.2);
-    check("menu mode: then esc closes it", !menu_open(), "");
+    check("menu hints: esc ended hints and closed the menu", hint_counts_now().hides > hides && !menu_open(), "");
+    close_menus();
+
+    // Through a label, then directions into a submenu: the menus are
+    // hinted anew.
+    focus(table);
+    show_hints();
+    shows = hint_counts_now().shows;
+    type_label(actions ? label_for(copy_frame(actions)) : "");
+    wait_for_shows(shows, 1.5);
+    press(kVK_ANSI_J);
+    press(kVK_ANSI_J);
+    press(kVK_ANSI_J);  // More
+    shows = hint_counts_now().shows;
+    expect("menu hints: l opens the submenu (swallowed)", press(kVK_ANSI_L), false);
+    check("menu hints: the submenu is hinted too", wait_for_shows(shows, 1.0) && hint_counts_now().labels == 5,
+          labels());
+    AXUIElementRef more_now = menu_item(actions, @"More");
+    AXUIElementRef deeper = menu_item(more_now, @"Deeper");
+    type_label(deeper ? label_for(copy_frame(deeper)) : "");
+    pump(0.5);
+    check("menu hints: then a label still chooses", title() == "KN fixture: Deeper" && !menu_open(), title());
+    if (deeper) CFRelease(deeper);
+    if (more_now) CFRelease(more_now);
+    close_menus();
 
     focus(table);
     show_hints();

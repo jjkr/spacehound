@@ -570,12 +570,15 @@ chosen in the window title, which the check reads.
 | Menu mode: `j j j l j` Return | Deeper (↓ skips the disabled item and the separator) |
 | Menu mode: held `j` (one autorepeat) | moves twice |
 | Menu mode: `d`, `Esc` | pass (type-select; `Esc` closes the menu) |
-| Menu mode: `f` | hints the menu (3); `Esc` ends hints and the menu stays open |
+| Menu mode: `f` | hints the menu (3), no label using `h`/`j`/`k`/`l` |
+| Hints on a menu: `j j` | the highlight moves; the labels stay |
+| Hints on a menu: Return / `Esc` | passes: chooses Second / closes the menu; hint mode ends |
+| Hints on a menu: `j j j l` | the submenu opens and both menus are hinted anew (5); a label still chooses |
 | Context menu (the text field's): `j`, `f` | ↓; 15 labels |
 | Pop-up button's label | its menu opens, 3 labels follow; Three chosen |
 | Status item's label | its menu opens (60 ms press timeout), 2 labels follow; item chosen |
 
-108 checks pass. The same five fail only because a running SpaceHound sat
+117 checks pass. The same five fail only because a running SpaceHound sat
 behind the probe's tap (§Phase 3). In the browser check, a URL rule for the
 fixture page matched in all three browsers: the probe's focus read logged
 `rule=user url=1` in 1.3–1.6 ms. A rule for another page left `j` bound. The

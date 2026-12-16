@@ -29,6 +29,10 @@ struct hint_settings final {
   bool restore_cursor = true;
   // Menu bar extras to hint (null: none).
   std::shared_ptr<const status_item_list> status_items;
+  // The keys bound to the four scroll directions (h/j/k/l by default). On a
+  // menu they move the highlight while the labels stay, so menu labels never
+  // use them.
+  std::u32string menu_directions;
 };
 
 class hint_mode final {
@@ -44,8 +48,8 @@ class hint_mode final {
   // Input thread. Starts a session (ending one in progress). A target that
   // opens a menu starts another session on that menu by itself.
   void start(bool new_tab, const hint_settings &settings);
-  // Input thread. nullopt when hint mode has nothing to do with the key;
-  // otherwise whether to swallow it.
+  // Input thread. nullopt when hint mode has nothing to do with the key (a
+  // direction key on a menu included); otherwise whether to swallow it.
   auto on_key(const key_event &event) -> std::optional<bool>;
   // Any thread: ends a session in progress (mouse click, app switch, hotkey).
   void cancel(const char *reason);

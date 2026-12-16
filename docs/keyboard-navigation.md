@@ -125,6 +125,12 @@ Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
 5. Hints are case-insensitive. After `F`, the same labels are used.
 6. If no targets are found, a brief "No hints" indicator shows and the mode
    exits.
+7. **On a menu**, labels and menu navigation work together. Menu labels never
+   use the keys bound to the four scroll directions (`h`/`j`/`k`/`l` by
+   default). Those keys move through the menu while the labels stay up. If
+   moving opens or closes a submenu, the open menus are hinted anew. Any other
+   key that is not part of a label ends hint mode and reaches the menu, so
+   `Return` chooses the highlighted item and `Esc` closes the menu.
 
 ### 2.4 What activating a hint does
 
@@ -1015,6 +1021,9 @@ Status: ✅ done.
     `AXMenu`.
   - The status item cache has no launch/terminate observers. It polls every
     10 s and asks each new app twice (§6.1).
+  - After use: hint mode on a menu took every key, so `j`/`k` did nothing
+    until `Esc` ended it. Now labels and direction keys work together on a
+    menu (§2.3, item 7).
 - **Deferred:**
   - SpaceHound's own status item gets no hint: AX calls on our own elements
     are unsafe off the main thread. A presenter callback could add it
