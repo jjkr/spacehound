@@ -86,6 +86,9 @@ auto make_default_settings_dictionary() -> NSDictionary<NSString *, id> * {
     @"fastSwipe" : @YES,
     @"workspaceTargetsFocusedDisplay" : @YES,
     @"moveCursorToTargetDisplay" : @YES,
+    // On for new installs. An existing file without this object keeps the
+    // feature off (the core's default), so an update never turns it on.
+    @"keyboardNavigation" : @{@"enabled" : @YES},
   };
 }
 

@@ -90,16 +90,16 @@ Bindings are matched against the **character** the key produces in the current
 keyboard layout, not a physical key position, so Dvorak and Colemak users get
 `j` where their `j` is.
 
-| Keys | Action | Phase |
-| --- | --- | --- |
-| `j` / `k` | Scroll down / up by one step (default 60 pt). Holding the key scrolls continuously | 2 |
-| `h` / `l` | Scroll left / right by one step | 2 |
-| `d` / `u` | Scroll down / up by half the visible height | 2 |
-| `gg` / `G` | Scroll to top / bottom | 2 |
-| `f` | Link hints: activate (click / focus / open) | 3 |
-| `F` | Link hints: open link in new tab (see §2.4) | 3 |
-| `i` | Enter explicit insert mode for the current app | 1 |
-| `?` | Show a help overlay listing the active bindings | 6 |
+| Keys       | Action                                                                             | Phase |
+| ---------- | ---------------------------------------------------------------------------------- | ----- |
+| `j` / `k`  | Scroll down / up by one step (default 60 pt). Holding the key scrolls continuously | 2     |
+| `h` / `l`  | Scroll left / right by one step                                                    | 2     |
+| `d` / `u`  | Scroll down / up by half the visible height                                        | 2     |
+| `gg` / `G` | Scroll to top / bottom                                                             | 2     |
+| `f`        | Link hints: activate (click / focus / open)                                        | 3     |
+| `F`        | Link hints: open link in new tab (see §2.4)                                        | 3     |
+| `i`        | Enter explicit insert mode for the current app                                     | 1     |
+| `?`        | Show a help overlay listing the active bindings                                    | 6     |
 
 Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
 `yf` (copy a link's URL), `H`/`L` (back/forward → ⌘[ / ⌘]), `J`/`K` or
@@ -253,13 +253,13 @@ and Ghostty all ship with that option off.
 
 ### 2.9 Mode indicator
 
-- **Hint mode**: the labels themselves, plus a small HUD at the bottom of the
-  focused window's screen showing typed characters (or "No hints").
-- **Explicit insert**: a small persistent "INSERT" HUD at the bottom-right of
-  the focused window, removed on `Esc` or app switch.
+There is no mode HUD (decided after Phase 4).
+
+- **Hint mode**: the labels themselves. The typed prefix is dimmed on them,
+  and a brief "No hints" message shows when nothing was found.
+- **Explicit insert**: no indicator.
 - **Feature toggled off**: the menu bar item shows a subtle "off" glyph next to
   the Space number, and the menu has a **Keyboard Navigation** checkmark item.
-- `showModeIndicator: false` hides the HUDs (not the hints).
 
 ### 2.10 Settings
 
@@ -275,7 +275,6 @@ default when absent, and older builds ignore unknown top-level fields, so
   "smoothScroll": true,
   "newTabInBackground": true,
   "restoreCursorAfterClick": true,
-  "showModeIndicator": true,
   "uncertainFocus": "passthrough",
   "enableChromiumAccessibility": true,
   "bindings": {
@@ -298,22 +297,30 @@ default when absent, and older builds ignore unknown top-level fields, so
 }
 ```
 
-| Field | Default | Notes |
-| --- | --- | --- |
-| `enabled` | `false` for the first release (see open question 1) | Master switch. `keynav_toggle` flips a *runtime* override and does not rewrite the file |
-| `hintCharacters` | `sadfjklewcmpgh` | ≥2 unique lowercase characters. Validated |
-| `scrollStep` | `60` | Points per `j`/`k` step. 10–400 |
-| `smoothScroll` | `true` | |
-| `newTabInBackground` | `true` | `F` uses ⌘-click (`true`) or ⌘⇧-click (`false`) |
-| `restoreCursorAfterClick` | `true` | |
-| `showModeIndicator` | `true` | |
-| `uncertainFocus` | `"passthrough"` | or `"normal"` |
-| `enableChromiumAccessibility` | `true` | Sets `AXManualAccessibility` on Chromium/Electron apps (§6.5) |
-| `bindings` | as above | Action id → list of key sequences. Sequences are 1–2 printable characters. An empty list unbinds. Unknown ids are ignored |
-| `appRules` | `[]` | User rules. Built-ins are in code (§2.6) |
+| Field                         | Default                                             | Notes                                                                                                                     |
+| ----------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                     | `false` when absent; new installs write `true`      | Master switch. `keynav_toggle` flips a *runtime* override and does not rewrite the file. See below                       |
+| `hintCharacters`              | `sadfjklewcmpgh`                                    | ≥2 unique lowercase characters. Validated                                                                                 |
+| `scrollStep`                  | `60`                                                | Points per `j`/`k` step. 10–400                                                                                           |
+| `smoothScroll`                | `true`                                              |                                                                                                                           |
+| `newTabInBackground`          | `true`                                              | `F` uses ⌘-click (`true`) or ⌘⇧-click (`false`)                                                                           |
+| `restoreCursorAfterClick`     | `true`                                              |                                                                                                                           |
+| `uncertainFocus`              | `"passthrough"`                                     | or `"normal"`                                                                                                             |
+| `enableChromiumAccessibility` | `true`                                              | Sets `AXManualAccessibility` on Chromium/Electron apps (§6.5)                                                             |
+| `bindings`                    | as above                                            | Action id → list of key sequences. Sequences are 1–2 printable characters. An empty list unbinds. Unknown ids are ignored |
+| `appRules`                    | `[]`                                                | User rules. Built-ins are in code (§2.6)                                                                                  |
 
 The new modifier hotkeys go in the existing `hotkeys` map under the action ids
 from §2.8, with the same backfill semantics as today.
+
+**Default state** (decided after Phase 4):
+
+- New installs start with the feature **on**: the settings file the app
+  creates includes `"keyboardNavigation": {"enabled": true}`.
+- An existing file without the object, or without `enabled`, keeps it
+  **off**. The core's default is `false`, so an update never makes bare
+  `j`/`k` start scrolling.
+- There is no first-run notice.
 
 **Settings window**: a new **Keyboard Navigation** section with:
 
@@ -384,7 +391,7 @@ Three principles drive the design:
 | **AX thread** (new, own `CFRunLoop`) | `AXObserver` run loop sources, focus classification, hint collection, AX actions | All AX IPC happens here, with per-app messaging timeouts. *Built so far as a serial dispatch queue (`com.jjkr.spacehound.keyboard-navigation`): focus reads, leaving text fields, and scroll target resolution* |
 | **Scroll queue** (serial dispatch queue, user-interactive) | The scroll animator and its 120 Hz timer; posts the scroll events | Separate from AX work, so a slow app never stutters an animation *(Phase 2)* |
 | **Status items queue** (serial dispatch queue, utility) | The menu bar extras cache: scans running apps on a 10 s timer | Separate from the AX queue, because a full scan can take a second and focus reads must never wait on it *(Phase 4)* |
-| **Main thread** | Overlay windows, HUD, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
+| **Main thread** | Overlay windows, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
 
 Moving the tap means `runtime_context::config` is read on the input thread and
 written by `reload_settings` on main. It is a `shared_ptr<const runtime_config>`
@@ -989,8 +996,8 @@ Status: ✅ done.
   - The mouse-down events ride on the active tap (always passed) instead of
     a second, listen-only tap.
 - **Deferred:**
-  - The typed-characters HUD (§2.9) goes to Phase 5 with the other mode
-    indicators. The dimmed prefix on the labels shows what was typed.
+  - The typed-characters HUD (§2.9) was later dropped: the dimmed prefix on
+    the labels shows what was typed.
   - Native elements of other roles that advertise `AXPress` (§6.2). Checking
     actions costs one call per node, so this waits for a cheap signal
     (Phase 6).
@@ -1059,11 +1066,10 @@ Status: ✅ done.
 
 - Settings window section (or tabbed window): toggles, hint characters, key
   bindings table, app rules table with built-ins
-- Menu bar **Keyboard Navigation** toggle item and off-state glyph; mode HUD
+- Menu bar **Keyboard Navigation** toggle item and off-state glyph
 - README section (bindings, modes, app rules, known limitations),
   `DEVELOPMENT.md` architecture update, release notes
-- First-run notice when the feature is enabled, explaining insert mode, `i`,
-  and the toggle hotkey
+- No mode HUD and no first-run notice (decided after Phase 4)
 
 ### Phase 6: Extras (pick by demand)
 
@@ -1163,9 +1169,8 @@ app. Track it before and after changes.
 
 ## 11. Open questions
 
-1. **Default state.** Recommended: **off** for existing users on update (bare
-   `j`/`k` suddenly scrolling would surprise them), with a one-time "New:
-   Keyboard Navigation" prompt. Should new installs also start off?
+1. **Default state.** *Decided:* off for existing settings files, on for new
+   installs, with no prompt (§2.10).
 2. **Leaving a text field.** Recommended: a hotkey (`keynav_exit_text_field`,
    suggested ⌥⎋, unbound by default), with plain `Esc` left to the app. Would
    you rather have Vimium's behavior, where `Esc` in a text field also leaves

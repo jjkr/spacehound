@@ -176,7 +176,6 @@ the document invalid.
   "smoothScroll": true,
   "newTabInBackground": true,
   "restoreCursorAfterClick": true,
-  "showModeIndicator": true,
   "uncertainFocus": "passthrough",
   "enableChromiumAccessibility": true,
   "bindings": {
@@ -201,13 +200,12 @@ the document invalid.
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `enabled` | boolean | `false` | Master switch. The `keynav_toggle` hotkey pauses and resumes it at runtime without rewriting the file, and is only active while this is `true` |
+| `enabled` | boolean | `false` | Master switch. The `keynav_toggle` hotkey pauses and resumes it at runtime without rewriting the file, and is only active while this is `true`. A missing value means `false`, so an existing settings file keeps the feature off; the file SpaceHound creates on a new install sets it to `true` |
 | `hintCharacters` | string | `"sadfjklewcmpgh"` | At least two unique, printable, non-space characters, no uppercase ASCII |
 | `scrollStep` | number | `60` | Points per `j`/`k` step; clamped to 10–400 |
 | `smoothScroll` | boolean | `true` | |
 | `newTabInBackground` | boolean | `true` | `F` opens links with ⌘-click (`true`) or ⌘⇧-click (`false`) |
 | `restoreCursorAfterClick` | boolean | `true` | |
-| `showModeIndicator` | boolean | `true` | |
 | `uncertainFocus` | string | `"passthrough"` | `"passthrough"` or `"normal"`: what keys do when the focused element cannot be read |
 | `enableChromiumAccessibility` | boolean | `true` | Sets `AXManualAccessibility` on Chromium and Electron apps |
 | `bindings` | object | as above | Action id to a list of key sequences. A sequence is one or two printable characters, as typed in the current keyboard layout (`"G"` means Shift-G). An empty list unbinds the action. Missing actions keep their defaults; unknown ids are preserved and ignored. A sequence that repeats another or is a prefix of another (`g` with `gg`) is ignored at runtime |
@@ -403,7 +401,6 @@ The canonical default document is:
     "smoothScroll": true,
     "newTabInBackground": true,
     "restoreCursorAfterClick": true,
-    "showModeIndicator": true,
     "uncertainFocus": "passthrough",
     "enableChromiumAccessibility": true,
     "bindings": {
@@ -524,7 +521,6 @@ This is a practical draft schema for validation tooling. It encodes the canonica
         "smoothScroll": { "type": "boolean" },
         "newTabInBackground": { "type": "boolean" },
         "restoreCursorAfterClick": { "type": "boolean" },
-        "showModeIndicator": { "type": "boolean" },
         "uncertainFocus": { "enum": ["passthrough", "normal"] },
         "enableChromiumAccessibility": { "type": "boolean" },
         "bindings": {

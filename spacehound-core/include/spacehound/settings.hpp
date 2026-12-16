@@ -68,7 +68,6 @@ struct keynav_settings final {
   bool smooth_scroll = true;
   bool new_tab_in_background = true;
   bool restore_cursor_after_click = true;
-  bool show_mode_indicator = true;
   keynav_uncertain_focus uncertain_focus = keynav_uncertain_focus::passthrough;
   bool enable_chromium_accessibility = true;
   keynav_binding_map bindings;

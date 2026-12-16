@@ -419,7 +419,6 @@ auto parse_keynav(const json &root, const std::filesystem::path &path)
   read_bool(object, "smoothScroll", result.smooth_scroll);
   read_bool(object, "newTabInBackground", result.new_tab_in_background);
   read_bool(object, "restoreCursorAfterClick", result.restore_cursor_after_click);
-  read_bool(object, "showModeIndicator", result.show_mode_indicator);
   if (const auto focus = object.find("uncertainFocus"); focus != object.end() && focus->is_string()) {
     if (focus->get<std::string>() == "normal") {
       result.uncertain_focus = keynav_uncertain_focus::normal;

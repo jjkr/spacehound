@@ -198,6 +198,25 @@ TEST(settings_tests, missing_optional_booleans_use_compatibility_defaults) {
   EXPECT_TRUE(loaded->move_cursor_to_target_display);
 }
 
+// An existing settings file that predates Keyboard Navigation, or that sets
+// other fields of it, keeps the feature off: only new installs, whose file
+// the app writes with "enabled": true, start with it on.
+TEST(settings_tests, keyboard_navigation_is_off_unless_enabled) {
+  const auto temp_dir = make_temp_dir();
+  const auto path = temp_dir / "settings.json";
+  write_file(path, R"json({
+        "version": "1.0",
+        "workspaceWrap": false,
+        "displayWrap": true,
+        "hotkeys": {},
+        "keyboardNavigation": {"hintCharacters": "asdf"}
+      })json");
+  const auto loaded = settings::load(path);
+  ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+  EXPECT_FALSE(loaded->keyboard_navigation.enabled);
+  EXPECT_EQ(loaded->keyboard_navigation.hint_characters, "asdf");
+}
+
 TEST(settings_tests, missing_keyboard_navigation_uses_defaults) {
   const auto temp_dir = make_temp_dir();
   const auto path = temp_dir / "settings.json";
@@ -240,7 +259,6 @@ TEST(settings_tests, keyboard_navigation_fields_are_parsed) {
           "smoothScroll": false,
           "newTabInBackground": false,
           "restoreCursorAfterClick": false,
-          "showModeIndicator": false,
           "uncertainFocus": "normal",
           "enableChromiumAccessibility": false,
           "bindings": {
@@ -264,7 +282,6 @@ TEST(settings_tests, keyboard_navigation_fields_are_parsed) {
   EXPECT_FALSE(keynav.smooth_scroll);
   EXPECT_FALSE(keynav.new_tab_in_background);
   EXPECT_FALSE(keynav.restore_cursor_after_click);
-  EXPECT_FALSE(keynav.show_mode_indicator);
   EXPECT_EQ(keynav.uncertain_focus, settings::keynav_uncertain_focus::normal);
   EXPECT_FALSE(keynav.enable_chromium_accessibility);
   EXPECT_EQ(keynav.bindings.at("scroll_down"), (std::vector<std::string>{"j", "n"}));
