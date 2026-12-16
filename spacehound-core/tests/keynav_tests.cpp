@@ -162,6 +162,26 @@ TEST(keynav_tests, builtin_rules_pass_terminals_through) {
   const auto docs =
       keynav::resolve_rules({}, builtins, "com.apple.Safari", "https://docs.google.com/document/d/1");
   EXPECT_EQ(docs.mode, keynav::app_mode::passthrough);
+  EXPECT_EQ(keynav::resolve_rules({}, builtins, "com.google.Chrome", "https://www.figma.com/design/x").mode,
+            keynav::app_mode::passthrough);
+  EXPECT_EQ(keynav::resolve_rules({}, builtins, "org.mozilla.firefox", "https://docs.google.com/spreadsheets/d/2")
+                .mode,
+            keynav::app_mode::passthrough);
+}
+
+TEST(keynav_tests, only_browsers_and_url_rule_apps_need_a_url) {
+  const auto builtins = keynav::builtin_rules();
+  EXPECT_TRUE(keynav::rules_need_url({}, builtins, "com.apple.Safari"));
+  EXPECT_TRUE(keynav::rules_need_url({}, builtins, "com.google.Chrome"));
+  EXPECT_FALSE(keynav::rules_need_url({}, builtins, "com.apple.TextEdit"));
+  EXPECT_FALSE(keynav::rules_need_url({}, builtins, "com.apple.Terminal"));
+  // A built-in URL rule never fires in a non-browser, even with a URL.
+  EXPECT_FALSE(keynav::resolve_rules({}, builtins, "md.obsidian", "https://docs.google.com/x").matched);
+
+  const std::vector<keynav::app_rule> user = {
+      {.match = "md.obsidian", .url_pattern = "app://*", .mode = keynav::app_mode::passthrough},
+  };
+  EXPECT_TRUE(keynav::rules_need_url(user, builtins, "md.obsidian"));
 }
 
 TEST(keynav_tests, user_rules_win_and_url_rules_beat_app_rules) {
@@ -284,11 +304,45 @@ TEST_F(engine_test, uncertain_focus_follows_policy) {
   EXPECT_EQ(handled.command, action::scroll_up);
 }
 
-TEST_F(engine_test, menu_focus_passes_keys) {
+TEST_F(engine_test, menu_mode_maps_directions_and_hints) {
   keynav::focus_context focus{.pid = 7, .kind = keynav::focus_kind::menu};
-  const auto result = key(down(U'j'), focus);
-  EXPECT_FALSE(result.swallow);
-  EXPECT_EQ(result.effective, mode::menu);
+  const auto down_key = key(down(U'j'), focus);
+  EXPECT_TRUE(down_key.swallow);
+  EXPECT_EQ(down_key.command, action::scroll_down);
+  EXPECT_EQ(down_key.effective, mode::menu);
+  EXPECT_EQ(keynav::menu_arrow_key_code(*down_key.command), 125);
+
+  const auto repeat = key(keynav::key_event{.down = true, .character = U'j', .key_code = code_for(U'j'), .autorepeat = true},
+                          focus);
+  EXPECT_TRUE(repeat.swallow);
+  EXPECT_EQ(repeat.repeating, action::scroll_down);
+  EXPECT_EQ(repeat.effective, mode::menu);
+  const auto release = key(up(U'j'), focus);
+  EXPECT_TRUE(release.swallow);
+  EXPECT_EQ(release.effective, mode::menu);
+
+  EXPECT_EQ(press(U'f', focus).command, action::link_hints);
+  EXPECT_EQ(keynav::menu_arrow_key_code(action::link_hints), 0);
+  EXPECT_EQ(press(U'l', focus).command, action::scroll_right);
+}
+
+TEST_F(engine_test, menu_mode_passes_everything_else) {
+  keynav::focus_context focus{.pid = 7, .kind = keynav::focus_kind::menu};
+  for (const char32_t ch : {U'g', U'G', U'd', U'u', U'i', U'x'}) {
+    const auto result = key(down(ch), focus);
+    EXPECT_FALSE(result.swallow) << static_cast<char>(ch);
+    if (ch != U'x') {  // unbound keys pass without reading focus
+      EXPECT_EQ(result.effective, mode::menu) << static_cast<char>(ch);
+    }
+    EXPECT_FALSE(key(up(ch), focus).swallow);
+  }
+  EXPECT_TRUE(engine.pending().empty());
+}
+
+TEST_F(engine_test, menu_mode_wins_over_passthrough_rules) {
+  keynav::focus_context focus{.pid = 7, .kind = keynav::focus_kind::menu};
+  focus.rule = keynav::rule_result{.mode = keynav::app_mode::passthrough, .matched = true};
+  EXPECT_EQ(press(U'k', focus).command, action::scroll_up);
 }
 
 TEST_F(engine_test, gg_waits_then_completes) {

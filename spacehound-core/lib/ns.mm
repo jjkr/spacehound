@@ -178,6 +178,23 @@ auto workspace::frontmost_application_pid() const noexcept -> std::optional<pid_
   return application.processIdentifier;
 }
 
+auto workspace::running_application_pids() const -> std::vector<pid_t> {
+  std::vector<pid_t> result;
+  if (object_ == nullptr) {
+    return result;
+  }
+  @autoreleasepool {
+    NSArray<NSRunningApplication *> *applications = [cast_object<NSWorkspace>(object_) runningApplications];
+    result.reserve(applications.count);
+    for (NSRunningApplication *application in applications) {
+      if (application.activationPolicy != NSApplicationActivationPolicyProhibited) {
+        result.push_back(application.processIdentifier);
+      }
+    }
+  }
+  return result;
+}
+
 auto workspace::notification_center() const noexcept -> class notification_center {
   if (object_ == nullptr) {
     return {};

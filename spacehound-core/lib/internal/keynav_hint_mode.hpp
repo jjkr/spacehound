@@ -18,6 +18,8 @@
 #include <spacehound/daemon.hpp>
 #include <spacehound/keynav.hpp>
 
+#include "keynav_status_items.hpp"
+
 namespace spacehound::keynav {
 
 struct hint_settings final {
@@ -25,6 +27,8 @@ struct hint_settings final {
   bool chromium_accessibility = true;
   bool new_tab_in_background = true;
   bool restore_cursor = true;
+  // Menu bar extras to hint (null: none).
+  std::shared_ptr<const status_item_list> status_items;
 };
 
 class hint_mode final {
@@ -37,7 +41,8 @@ class hint_mode final {
   // Before the first start(); not thread-safe against sessions.
   void set_presenter(const daemon::hint_presenter &presenter);
 
-  // Input thread. Starts a session (ending one in progress).
+  // Input thread. Starts a session (ending one in progress). A target that
+  // opens a menu starts another session on that menu by itself.
   void start(bool new_tab, const hint_settings &settings);
   // Input thread. nullopt when hint mode has nothing to do with the key;
   // otherwise whether to swallow it.

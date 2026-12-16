@@ -517,6 +517,86 @@ Not yet checked with posting to the app: Electron apps and terminals
 (Phase 5, with the rest of their scrolling), and apps that don't use
 AppKit's event dispatch.
 
+## Phase 4: Menus and status items
+
+### Spike
+
+The probe's `menus` command (`menu_spike.mm`) opens menus through AX and
+reports what it finds:
+
+- `AXPress` on a **menu bar item** returns at once (0.1 ms), as in Phase 0.
+  On a **status item** it can block. SpaceHound's own, pressed from the probe,
+  returned `kAXErrorCannotComplete` after the full timeout (251 ms at 250 ms,
+  61 ms at 60 ms) with its menu open: the app runs the menu before it
+  replies.
+- Open menus are **not** children of the app. TextEdit's `AXChildren` lists no
+  `AXMenu` while its Format menu is open. The menu bar item's child `AXMenu`
+  has the items. Focus **doesn't move** into a menu: the system-wide focus
+  stays on the window's element (`AXOutline` in TextEdit). So a focus read
+  can't tell a menu is open. The window list can: every menu is a window at
+  layer 101.
+- **Context menus**: `AXShowMenu` opens them in 0.2 ms. TextEdit's
+  context-menu window belongs to a **different process** than the app.
+- **Finding the menu**: a hit test (`AXUIElementCopyElementAtPosition`) at a
+  point inside each menu window returns an `AXMenuItem` whose parent is the
+  `AXMenu`, in 0.2–1.1 ms. This held for menu bar menus, submenus, context
+  menus (Finder: 35 items) and status-item menus, asked of the system-wide
+  element.
+- **Status items**: 248 processes, 8 owners, 12 items. Control Center's are
+  `AXGroup`s with no actions (they're clicked). The others are
+  `AXMenuBarItem`s with `AXPress`. A full scan took 1.1 s, 0.7 s of it 7 WebKit
+  content processes timing out at 100 ms. The cache remembers those and skips
+  them.
+- Without Screen Recording, the window list shows only ~9 windows here, and
+  none at the status-item layer (25). So status items are found through AX
+  only.
+- **Page URL**: when the page has focus, the focused element is the
+  `AXWebArea` itself in Safari, Chrome and Firefox, and `AXURL` is set
+  (0.1 ms). Only Chrome also sets the window's `AXDocument`.
+
+### Live checks
+
+The fixture now has an Actions menu (a disabled item, a separator, and a More
+submenu), a pop-up button and a status item. Menu items report what was
+chosen in the window title, which the check reads.
+
+| Check | Result |
+| --- | --- |
+| `f` from the table | 36 labels in 21 ms, including the menu bar and status items |
+| Actions' label | menu opens, hints follow: 3 labels (disabled item and separator skipped) |
+| More's label | submenu opens, hints follow on both menus: 5 labels |
+| Deep's label | chosen; menus close |
+| Menu mode: `j j` Return / `j j k` Return | Second / First |
+| Menu mode: `j j j l j` Return | Deeper (↓ skips the disabled item and the separator) |
+| Menu mode: held `j` (one autorepeat) | moves twice |
+| Menu mode: `d`, `Esc` | pass (type-select; `Esc` closes the menu) |
+| Menu mode: `f` | hints the menu (3); `Esc` ends hints and the menu stays open |
+| Context menu (the text field's): `j`, `f` | ↓; 15 labels |
+| Pop-up button's label | its menu opens, 3 labels follow; Three chosen |
+| Status item's label | its menu opens (60 ms press timeout), 2 labels follow; item chosen |
+
+108 checks pass. The same five fail only because a running SpaceHound sat
+behind the probe's tap (§Phase 3). In the browser check, a URL rule for the
+fixture page matched in all three browsers: the probe's focus read logged
+`rule=user url=1` in 1.3–1.6 ms. A rule for another page left `j` bound. The
+"j passes" check fails for the same reason as those five.
+
+### Native apps
+
+The `collect` command now includes the menu bar and the cached status items
+(median of 3; 8 menu bar items and 11 status items in each):
+
+| App | Targets | ms |
+| --- | --- | --- |
+| Finder | 46 (27 in the window) | 15–34 |
+| TextEdit | 45 (26 in the window) | 15–37 |
+| TextEdit, Format menu open | 2 (its enabled items only) | 3–8 |
+| Finder, View menu open | 16 | 3–5 |
+
+Synthetic hovering didn't bring up a tooltip, so whether tooltips sit at the
+menu level wasn't settled. It no longer matters: a window there counts as a
+menu only when it holds an `AXMenu`.
+
 ## Still to verify (moved into later phases)
 
 | Item | Phase |
@@ -530,4 +610,5 @@ AppKit's event dispatch.
 | Hints in Electron with the real app (Obsidian wouldn't come forward on this Space); Obsidian's focusable `AXGroup`s as targets (visual check) | 5 |
 | Real heavy sites (the fixture is synthetic); hints across multiple displays | 5 |
 | Firefox `tabindex` elements and `contenteditable` regions (not in its predicate results) | 6 |
-| Overlays on status-item and pop-up button menus | 4 |
+| Overlays on status-item and pop-up button menus, on screen with the dev app (the checks used the recording presenter) | 5 |
+| Status items behind the notch or hidden by a menu bar manager: no hint, by design; check the real menu bar | 5 |

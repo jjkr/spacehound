@@ -10,9 +10,12 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <vector>
 
 #include <spacehound/ax.hpp>
 #include <spacehound/cf.hpp>
@@ -82,6 +85,112 @@ inline auto copy_frame(ax::ui_element_view element) -> std::optional<CGRect> {
     return std::nullopt;
   }
   return frame_from(position.get(), size.get());
+}
+
+// An open menu: menus (the menu bar's, context menus, pop-up buttons',
+// status items' of any process) are windows at the pop-up menu level. The
+// window list needs no AX call, so this is safe on any thread.
+struct menu_window final {
+  CGWindowID number = 0;
+  pid_t owner = 0;
+  CGRect bounds{};
+};
+
+// Open menus, front to back (a submenu before its parent).
+inline auto menu_windows() -> std::vector<menu_window> {
+  std::vector<menu_window> result;
+  const cf::retained<CFArrayRef> windows = cf::adopt(CGWindowListCopyWindowInfo(
+      kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+  if (!windows) {
+    return result;
+  }
+  const auto number_of = [](CFDictionaryRef info, CFStringRef key, auto &out) {
+    const auto value = static_cast<CFNumberRef>(CFDictionaryGetValue(info, key));
+    return value != nullptr &&
+           CFNumberGetValue(value, std::is_floating_point_v<std::remove_reference_t<decltype(out)>> ? kCFNumberDoubleType
+                                                                                                     : kCFNumberIntType,
+                            &out);
+  };
+  for (CFIndex index = 0; index < CFArrayGetCount(windows.get()); ++index) {
+    const auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(windows.get(), index));
+    int layer = 0;
+    double alpha = 1.0;
+    if (!number_of(info, kCGWindowLayer, layer) || layer != kCGPopUpMenuWindowLevel) {
+      continue;
+    }
+    (void)number_of(info, kCGWindowAlpha, alpha);
+    if (alpha <= 0.0) {
+      continue;
+    }
+    menu_window window;
+    int number = 0;
+    int owner = 0;
+    (void)number_of(info, kCGWindowNumber, number);
+    (void)number_of(info, kCGWindowOwnerPID, owner);
+    window.number = static_cast<CGWindowID>(number);
+    window.owner = static_cast<pid_t>(owner);
+    const auto bounds = static_cast<CFDictionaryRef>(CFDictionaryGetValue(info, kCGWindowBounds));
+    if (bounds == nullptr || !CGRectMakeWithDictionaryRepresentation(bounds, &window.bounds)) {
+      continue;
+    }
+    result.push_back(window);
+  }
+  return result;
+}
+
+// The AXMenu shown in a menu window, or none (a window at the menu level that
+// is no menu, or one of our own menus, which are never read through AX).
+// What a point inside the window hits is a menu item (or the menu itself),
+// whose parent is the menu. Asked of the system-wide element, as a menu's
+// window can belong to a helper process (TextEdit's context menus do) while
+// its elements belong to the app.
+inline auto menu_in_window(ax::ui_element_view system_wide, const menu_window &window) -> ax::ui_element {
+  constexpr int max_depth = 4;
+  if (window.owner == getpid()) {
+    return {};
+  }
+  const CGRect bounds = window.bounds;
+  const double inset = std::min(10.0, bounds.size.height / 2.0);
+  for (const double y : {bounds.origin.y + inset, CGRectGetMidY(bounds), CGRectGetMaxY(bounds) - inset}) {
+    AXUIElementRef hit = nullptr;
+    if (AXUIElementCopyElementAtPosition(system_wide.get(), static_cast<float>(CGRectGetMidX(bounds)),
+                                         static_cast<float>(y), &hit) != kAXErrorSuccess ||
+        hit == nullptr) {
+      continue;
+    }
+    auto current = ax::ui_element::adopt(hit);
+    for (int depth = 0; depth < max_depth && current; ++depth) {
+      (void)current.view().set_messaging_timeout(element_timeout_seconds);
+      pid_t pid = 0;
+      if (current.view().get_pid(pid) != kAXErrorSuccess || pid == getpid()) {
+        return {};
+      }
+      if (copy_role(current.view()) == "AXMenu") {
+        return current;
+      }
+      current = copy_element(current.view(), ax::parent_attribute);
+    }
+  }
+  return {};
+}
+
+// Whether a menu is open: a window at the menu level that holds a menu (ours
+// count without asking).
+inline auto menu_open(ax::ui_element_view system_wide) -> bool {
+  const auto windows = menu_windows();
+  if (windows.empty()) {
+    return false;
+  }
+  if (std::ranges::any_of(windows, [](const auto &window) { return window.owner == getpid(); })) {
+    return true;
+  }
+  // The system-wide timeout bounds the hit test (and is the default for
+  // every element meanwhile); 0 restores the default.
+  (void)system_wide.set_messaging_timeout(element_timeout_seconds);
+  const bool open = std::ranges::any_of(
+      windows, [&](const auto &window) { return static_cast<bool>(menu_in_window(system_wide, window)); });
+  (void)system_wide.set_messaging_timeout(0.0F);
+  return open;
 }
 
 // A CFArray of attribute names, for copy_multiple_attribute_values.

@@ -46,6 +46,12 @@ const auto visible_rows_attribute = cf::string_view{kAXVisibleRowsAttribute};
 const auto visible_children_attribute = cf::string_view{kAXVisibleChildrenAttribute};
 const auto press_action = cf::string_view{kAXPressAction};
 const auto header_attribute = cf::string_view{kAXHeaderAttribute};
+const auto menu_bar_attribute = cf::string_view{kAXMenuBarAttribute};
+// Long enough for an app that answers at once (a menu bar item opens its
+// menu and replies), short enough that one which runs its menu before
+// replying (status items) shows it without a wait worth noticing.
+constexpr float menu_press_timeout_seconds = 0.06F;
+
 
 auto has_area(CGRect rect) -> bool {
   return !CGRectIsNull(rect) && rect.size.width > 0.0 && rect.size.height > 0.0;
@@ -185,6 +191,8 @@ struct raw_target final {
   target_kind kind = target_kind::press;
   bool web = false;
   bool encloses = false;  // a text input or pop-up button: its parts get no hints
+  bool opens_menu = false;
+  bool in_menu = false;
 };
 
 class walker final {
@@ -295,7 +303,8 @@ class walker final {
              .kind = kind_for(info.role, info.subrole),
              .web = web,
              .encloses = is_text_input(info.role, info.subrole) ||
-                         role_is(info.role, {"AXPopUpButton", "AXComboBox"})},
+                         role_is(info.role, {"AXPopUpButton", "AXComboBox"}),
+             .opens_menu = role_is(info.role, {"AXPopUpButton", "AXMenuButton"})},
             clip);
   }
 
@@ -419,6 +428,103 @@ auto press(const hint_target &target) -> bool {
   return element.perform_action(press_action) == kAXErrorSuccess;
 }
 
+// The enabled items of every open menu, front menu first (a submenu before
+// its parent). Separators are disabled items, so they drop out.
+void collect_menus(collector_state &state, const std::vector<detail::menu_window> &windows, collect_result &result) {
+  const CGRect screens = screens_union();
+  result.menus = true;
+  for (const auto &window : windows) {
+    if (window.owner == getpid()) {
+      continue;
+    }
+    (void)state.system_wide.view().set_messaging_timeout(element_timeout_seconds);
+    const auto menu = detail::menu_in_window(state.system_wide.view(), window);
+    if (!menu) {
+      continue;
+    }
+    const CGRect clip = CGRectIntersection(window.bounds, screens);
+    if (!has_area(clip)) {
+      continue;
+    }
+    if (result.pid == 0) {
+      (void)menu.view().get_pid(result.pid);
+    }
+    result.window = CGRectIsNull(result.window) ? clip : CGRectUnion(result.window, clip);
+    auto items = copy_elements(menu.view(), ax::children_attribute);
+    if (!items) {
+      continue;
+    }
+    for (auto &item : *items) {
+      ++result.nodes;
+      (void)item.view().set_messaging_timeout(element_timeout_seconds);
+      const node info = fetch_node(item.view(), true);
+      if (!info.ok || !info.enabled || info.role != "AXMenuItem" || !has_area(info.frame)) {
+        continue;
+      }
+      const CGRect visible = CGRectIntersection(info.frame, clip);
+      if (!has_area(visible) || visible.size.height < info.frame.size.height / 2.0) {
+        continue;  // scrolled out of a long menu, or under its scroll arrow
+      }
+      const bool submenu = info.children.get() != nullptr && CFGetTypeID(info.children.get()) == CFArrayGetTypeID() &&
+                           CFArrayGetCount(static_cast<CFArrayRef>(info.children.get())) > 0;
+      result.targets.push_back({.element = std::move(item),
+                                .frame = visible,
+                                .kind = target_kind::press,
+                                .opens_menu = submenu,
+                                .in_menu = true});
+    }
+  }
+}
+
+// The focused app's menu bar items: each opens its menu.
+void add_menu_bar(ax::ui_element_view app, CGRect screens, std::vector<raw_target> &targets, collect_result &result) {
+  auto bar = copy_element(app, menu_bar_attribute);
+  if (!bar) {
+    return;
+  }
+  (void)bar.view().set_messaging_timeout(element_timeout_seconds);
+  auto items = copy_elements(bar.view(), ax::children_attribute);
+  if (!items) {
+    return;
+  }
+  for (auto &item : *items) {
+    ++result.nodes;
+    const node info = fetch_node(item.view(), false);
+    if (!info.ok || !info.enabled || info.role != "AXMenuBarItem") {
+      continue;
+    }
+    const CGRect visible = CGRectIntersection(info.frame, screens);
+    if (!has_area(visible)) {
+      continue;
+    }
+    ++result.menu_bar_items;
+    targets.push_back({.element = std::move(item), .frame = visible, .opens_menu = true, .in_menu = true});
+  }
+}
+
+// Menu bar extras. Items hidden by the notch or a menu bar manager are off
+// screen (or zero-sized) and drop out.
+void add_status_items(const status_item_list &items, CGRect screens, std::vector<raw_target> &targets,
+                      collect_result &result) {
+  for (const auto &item : items) {
+    ++result.nodes;
+    (void)item.view().set_messaging_timeout(element_timeout_seconds);
+    const node info = fetch_node(item.view(), false);
+    if (!info.ok || !info.enabled || !has_area(info.frame)) {
+      continue;
+    }
+    const CGRect visible = CGRectIntersection(info.frame, screens);
+    if (!has_area(visible) || visible.size.width < info.frame.size.width / 2.0) {
+      continue;
+    }
+    ++result.status_items;
+    targets.push_back({.element = ax::ui_element::retain(item.view()),
+                       .frame = visible,
+                       .opens_menu = true,
+                       .in_menu = true});
+  }
+}
+
 auto focused_element(collector_state &state) -> ax::ui_element {
   (void)state.system_wide.view().set_messaging_timeout(0.0F);
   return copy_element(state.system_wide.view(), ax::focused_ui_element_attribute);
@@ -432,6 +538,15 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
     return result;
   }
   const auto start = clock::now();
+  (void)state.system_wide.view().set_messaging_timeout(element_timeout_seconds);
+  if (const auto menus = detail::menu_windows(); !menus.empty()) {
+    collect_menus(state, menus, result);
+    const bool own_menu = std::ranges::any_of(menus, [](const auto &window) { return window.owner == getpid(); });
+    if (!result.targets.empty() || own_menu) {
+      return result;
+    }
+    result = collect_result{};  // a window at the menu level that is no menu
+  }
   (void)state.system_wide.view().set_messaging_timeout(0.0F);
   auto app = copy_element(state.system_wide.view(), focused_application_attribute);
   pid_t pid = 0;
@@ -450,25 +565,23 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
     }
   }
 
-  auto window = copy_element(app.view(), ax::focused_window_attribute);
-  if (!window) {
-    return result;
+  const CGRect screens = screens_union();
+  std::vector<raw_target> raw;
+  if (auto window = copy_element(app.view(), ax::focused_window_attribute)) {
+    (void)window.view().set_messaging_timeout(element_timeout_seconds);
+    const CGRect window_frame = detail::copy_frame(window.view()).value_or(CGRectNull);
+    if (has_area(window_frame)) {
+      const CGRect clip = CGRectIntersection(window_frame, screens);
+      result.window = clip;
+      walker walk{start + collect_deadline};
+      walk.run(window.view(), clip);
+      raw = walk.take_targets();
+      result.nodes = walk.nodes();
+      result.web_results = walk.web_results();
+      result.used_search_predicate = walk.used_search_predicate();
+      result.capped = walk.capped();
+    }
   }
-  (void)window.view().set_messaging_timeout(element_timeout_seconds);
-  const CGRect window_frame = detail::copy_frame(window.view()).value_or(CGRectNull);
-  if (!has_area(window_frame)) {
-    return result;
-  }
-  const CGRect clip = CGRectIntersection(window_frame, screens_union());
-  result.window = clip;
-
-  walker walk{start + collect_deadline};
-  walk.run(window.view(), clip);
-  auto raw = walk.take_targets();
-  result.nodes = walk.nodes();
-  result.web_results = walk.web_results();
-  result.used_search_predicate = walk.used_search_predicate();
-  result.capped = walk.capped();
 
   std::vector<hint_rect> frames;
   std::vector<bool> encloses;
@@ -478,16 +591,29 @@ auto collect_hints(collector_state &state, const collect_options &options) -> co
     frames.push_back(to_hint_rect(target.frame));
     encloses.push_back(target.encloses);
   }
-  const auto kept = dedupe_frames(frames, 2.0, encloses);
+  std::vector<raw_target> kept_targets;
+  for (const std::size_t index : dedupe_frames(frames, 2.0, encloses)) {
+    kept_targets.push_back(std::move(raw[index]));
+  }
+  // The menu bar and its extras never overlap a window's targets.
+  add_menu_bar(app.view(), screens, kept_targets, result);
+  if (options.status_items) {
+    add_status_items(*options.status_items, screens, kept_targets, result);
+  }
+
   std::vector<hint_rect> kept_frames;
-  kept_frames.reserve(kept.size());
-  for (const std::size_t index : kept) {
-    kept_frames.push_back(frames[index]);
+  kept_frames.reserve(kept_targets.size());
+  for (const auto &target : kept_targets) {
+    kept_frames.push_back(to_hint_rect(target.frame));
   }
   for (const std::size_t index : reading_order(kept_frames)) {
-    auto &target = raw[kept[index]];
-    result.targets.push_back(
-        {.element = std::move(target.element), .frame = target.frame, .kind = target.kind, .web = target.web});
+    auto &target = kept_targets[index];
+    result.targets.push_back({.element = std::move(target.element),
+                              .frame = target.frame,
+                              .kind = target.kind,
+                              .web = target.web,
+                              .opens_menu = target.opens_menu,
+                              .in_menu = target.in_menu});
   }
   return result;
 }
@@ -518,6 +644,27 @@ auto activate_hint(collector_state &state,
   auto click_or_fail = [&](CGEventFlags flags) {
     return click(point, flags, options.restore_cursor, source) ? activation::clicked : activation::failed;
   };
+
+  if (target.opens_menu && !(target.web && !advertises_press(element))) {
+    // A short timeout: some apps reply only once their menu closes, and the
+    // hints that follow must not wait for that.
+    (void)element.set_messaging_timeout(menu_press_timeout_seconds);
+    const AXError error = element.perform_action(press_action);
+    if (error == kAXErrorSuccess ||
+        (error == kAXErrorCannotComplete && (target.in_menu || !detail::menu_windows().empty()))) {
+      return activation::pressed;
+    }
+    return click_or_fail(0);
+  }
+  if (target.in_menu) {
+    // A menu item: its action can run before the reply (an Open... panel),
+    // and a click after a timeout would land on whatever the menu covered.
+    const AXError error = element.perform_action(press_action);
+    if (error == kAXErrorSuccess || error == kAXErrorCannotComplete) {
+      return activation::pressed;
+    }
+    return click_or_fail(0);
+  }
 
   switch (target.kind) {
     case target_kind::link:

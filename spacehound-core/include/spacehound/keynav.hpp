@@ -134,8 +134,18 @@ struct rule_result final {
   [[nodiscard]] auto operator==(const rule_result &) const -> bool = default;
 };
 
-// Terminals, editors with their own key handling, and remote/VM viewers.
+// Terminals, editors with their own key handling, remote/VM viewers, and
+// canvas web apps (Google Docs, Sheets and Slides, Figma) in the browsers.
 [[nodiscard]] auto builtin_rules() -> std::span<const app_rule>;
+
+// Bundle ids of the web browsers the built-in URL rules cover.
+[[nodiscard]] auto browser_bundle_ids() -> std::span<const std::string_view>;
+
+// Whether resolving rules for this app can depend on the page URL: some user
+// or built-in rule with a URL pattern matches it.
+[[nodiscard]] auto rules_need_url(std::span<const app_rule> user_rules,
+                                  std::span<const app_rule> builtins,
+                                  std::string_view bundle_id) -> bool;
 
 [[nodiscard]] auto glob_match(std::string_view pattern, std::string_view text) -> bool;
 [[nodiscard]] auto rule_matches_app(const app_rule &rule, std::string_view bundle_id) -> bool;
@@ -179,7 +189,7 @@ enum class mode {
   pending,           // waiting for the rest of a sequence (`g` of `gg`)
   insert_auto,       // focus is a text input
   insert_explicit,   // the user pressed `i`
-  menu,              // a menu is open: keys go to the menu (Phase 4 adds bindings)
+  menu,              // a menu is open: j/k/h/l are arrow keys, f hints its items
   uncertain,         // focus unknown and the policy passes keys through
 };
 
@@ -225,6 +235,13 @@ struct decision final {
 
 inline constexpr std::uint16_t escape_key_code = 53;
 
+// In menu mode only these bindings run (the scroll directions as arrow keys,
+// and hints on the menu's items); every other key goes to the menu.
+[[nodiscard]] auto is_menu_action(action value) noexcept -> bool;
+
+// The arrow key a scroll direction means in a menu; 0 for other actions.
+[[nodiscard]] auto menu_arrow_key_code(action value) noexcept -> std::uint16_t;
+
 class engine final {
  public:
   // Whether this key-down needs the focus to be decided. Keys that can never
@@ -251,6 +268,7 @@ class engine final {
                    const keymap &keys,
                    uncertain_policy policy) -> decision;
   auto run_binding(const key_event &event, const focus_context &focus, const keymap &keys) -> decision;
+  auto run_menu_binding(const key_event &event, const keymap &keys) -> decision;
 
   sequence pending_;
   pid_t pending_pid_ = 0;
@@ -258,6 +276,8 @@ class engine final {
   // Key codes whose key-down was swallowed, until their key-up, with the
   // action the key-down ran (if any).
   std::unordered_map<std::uint16_t, std::optional<action>> held_;
+  // Of those, the ones whose key-down ran in menu mode.
+  std::unordered_map<std::uint16_t, bool> held_in_menu_;
 };
 
 }  // namespace spacehound::keynav

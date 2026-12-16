@@ -60,6 +60,20 @@
 }
 @end
 
+// Menu items and the pop-up button report what was chosen in the window's
+// title, which the checks read through AX.
+@interface KNMenuTarget : NSObject
+@property(nonatomic, weak) NSWindow *window;
+- (void)chose:(id)sender;
+@end
+
+@implementation KNMenuTarget
+- (void)chose:(id)sender {
+  NSString *title = [sender isKindOfClass:[NSPopUpButton class]] ? [sender titleOfSelectedItem] : [sender title];
+  self.window.title = [@"KN fixture: " stringByAppendingString:title];
+}
+@end
+
 namespace {
 
 constexpr int64_t probe_mark = 0x4B4E52554E54494DLL;  // "KNRUNTIM"
@@ -396,6 +410,17 @@ void type_label(const std::string &label) {
   }
 }
 
+// Waits until the labels have been shown more than `before` times.
+auto wait_for_shows(int before, double seconds) -> bool {
+  for (int i = 0; i < static_cast<int>(seconds * 100); ++i) {
+    if (hint_counts_now().shows > before) {
+      return true;
+    }
+    pump(0.01);
+  }
+  return false;
+}
+
 // --- the fixture: a separate process, so focus reads cross processes as
 // they do in real use (AX calls on our own elements would run in-process).
 
@@ -444,6 +469,104 @@ auto focused_identifier(AXUIElementRef app) -> std::string {
   }
   CFRelease(focused);
   return result;
+}
+
+// --- menus -----------------------------------------------------------------
+
+auto string_attribute(AXUIElementRef element, CFStringRef name) -> std::string {
+  CFTypeRef value = nullptr;
+  std::string result;
+  if (element != nullptr && AXUIElementCopyAttributeValue(element, name, &value) == kAXErrorSuccess) {
+    if (CFGetTypeID(value) == CFStringGetTypeID()) {
+      result = [(__bridge NSString *)value UTF8String] ?: "";
+    }
+    CFRelease(value);
+  }
+  return result;
+}
+
+auto window_title(AXUIElementRef app) -> std::string {
+  CFTypeRef window = nullptr;
+  if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window) != kAXErrorSuccess) {
+    return "";
+  }
+  auto result = string_attribute(static_cast<AXUIElementRef>(window), kAXTitleAttribute);
+  CFRelease(window);
+  return result;
+}
+
+// The child of `parent` (under `attribute`) titled `title`; retained.
+auto child_titled(AXUIElementRef parent, CFStringRef attribute, NSString *title) -> AXUIElementRef {
+  CFTypeRef children = nullptr;
+  if (parent == nullptr || AXUIElementCopyAttributeValue(parent, attribute, &children) != kAXErrorSuccess) {
+    return nullptr;
+  }
+  AXUIElementRef found = nullptr;
+  for (id child in (__bridge NSArray *)children) {
+    if (string_attribute((__bridge AXUIElementRef)child, kAXTitleAttribute) == title.UTF8String) {
+      found = static_cast<AXUIElementRef>(CFRetain((__bridge CFTypeRef)child));
+      break;
+    }
+  }
+  CFRelease(children);
+  return found;
+}
+
+auto menu_bar_item(AXUIElementRef app, NSString *title) -> AXUIElementRef {
+  CFTypeRef bar = nullptr;
+  if (AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute, &bar) != kAXErrorSuccess) {
+    return nullptr;
+  }
+  AXUIElementRef found = child_titled(static_cast<AXUIElementRef>(bar), kAXChildrenAttribute, title);
+  CFRelease(bar);
+  return found;
+}
+
+// An item of the menu that `owner` (a menu bar item, menu item with a
+// submenu, pop-up button or status item) shows; retained.
+auto menu_item(AXUIElementRef owner, NSString *title) -> AXUIElementRef {
+  CFTypeRef children = nullptr;
+  if (owner == nullptr || AXUIElementCopyAttributeValue(owner, kAXChildrenAttribute, &children) != kAXErrorSuccess) {
+    return nullptr;
+  }
+  AXUIElementRef found = nullptr;
+  for (id child in (__bridge NSArray *)children) {
+    if (string_attribute((__bridge AXUIElementRef)child, kAXRoleAttribute) == "AXMenu") {
+      found = child_titled((__bridge AXUIElementRef)child, kAXChildrenAttribute, title);
+      break;
+    }
+  }
+  CFRelease(children);
+  return found;
+}
+
+auto status_item_of(AXUIElementRef app) -> AXUIElementRef {
+  CFTypeRef extras = nullptr;
+  if (AXUIElementCopyAttributeValue(app, CFSTR("AXExtrasMenuBar"), &extras) != kAXErrorSuccess) {
+    return nullptr;
+  }
+  CFTypeRef children = nullptr;
+  AXUIElementRef found = nullptr;
+  if (AXUIElementCopyAttributeValue(static_cast<AXUIElementRef>(extras), kAXChildrenAttribute, &children) ==
+          kAXErrorSuccess &&
+      CFArrayGetCount(static_cast<CFArrayRef>(children)) > 0) {
+    found = static_cast<AXUIElementRef>(CFRetain(CFArrayGetValueAtIndex(static_cast<CFArrayRef>(children), 0)));
+  }
+  if (children) CFRelease(children);
+  CFRelease(extras);
+  return found;
+}
+
+auto menu_open() -> bool {
+  CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+  bool open = false;
+  for (NSDictionary *info in (__bridge NSArray *)windows) {
+    if ([info[(__bridge NSString *)kCGWindowLayer] intValue] == kCGPopUpMenuWindowLevel) {
+      open = true;
+    }
+  }
+  if (windows) CFRelease(windows);
+  return open;
 }
 
 auto value_length(AXUIElementRef element) -> long {
@@ -518,7 +641,7 @@ auto keynav_fixture_window(double seconds) -> int {
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
   [NSApp finishLaunching];
-  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(300, 300, 360, 260)
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(300, 300, 360, 300)
                                                  styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
@@ -529,6 +652,7 @@ auto keynav_fixture_window(double seconds) -> int {
   NSButton *button = [NSButton buttonWithTitle:@"Press me" target:counter action:@selector(pressed:)];
   button.frame = NSMakeRect(10, 185, 150, 30);
   button.identifier = @"kn-button";
+  button.toolTip = @"A tooltip (its window's level is checked against menus)";
   [window.contentView addSubview:button];
   NSButton *check = [NSButton checkboxWithTitle:@"Check" target:nil action:nil];
   check.frame = NSMakeRect(185, 190, 150, 20);
@@ -552,6 +676,51 @@ auto keynav_fixture_window(double seconds) -> int {
       table = view;
     }
   }
+  // Menus: an Actions menu (with a disabled item, a separator and a
+  // submenu), a pop-up button, and a status item with a menu.
+  static KNMenuTarget *chooser = [[KNMenuTarget alloc] init];
+  chooser.window = window;
+  auto item = [](NSString *title) {
+    NSMenuItem *entry = [[NSMenuItem alloc] initWithTitle:title action:@selector(chose:) keyEquivalent:@""];
+    entry.target = chooser;
+    return entry;
+  };
+  NSMenu *main = [[NSMenu alloc] init];
+  NSMenuItem *app_item = [[NSMenuItem alloc] init];
+  app_item.submenu = [[NSMenu alloc] initWithTitle:@"KN"];
+  [main addItem:app_item];
+  NSMenuItem *actions_item = [[NSMenuItem alloc] initWithTitle:@"Actions" action:nil keyEquivalent:@""];
+  NSMenu *actions = [[NSMenu alloc] initWithTitle:@"Actions"];
+  actions.autoenablesItems = NO;
+  [actions addItem:item(@"First")];
+  [actions addItem:item(@"Second")];
+  NSMenuItem *off = item(@"Off");
+  off.enabled = NO;
+  [actions addItem:off];
+  [actions addItem:[NSMenuItem separatorItem]];
+  NSMenuItem *more = [[NSMenuItem alloc] initWithTitle:@"More" action:nil keyEquivalent:@""];
+  more.submenu = [[NSMenu alloc] initWithTitle:@"More"];
+  [more.submenu addItem:item(@"Deep")];
+  [more.submenu addItem:item(@"Deeper")];
+  [actions addItem:more];
+  actions_item.submenu = actions;
+  [main addItem:actions_item];
+  NSApp.mainMenu = main;
+
+  NSPopUpButton *popup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(10, 262, 150, 26) pullsDown:NO];
+  [popup addItemsWithTitles:@[ @"One", @"Two", @"Three" ]];
+  popup.target = chooser;
+  popup.action = @selector(chose:);
+  popup.identifier = @"kn-popup";
+  [window.contentView addSubview:popup];
+
+  static NSStatusItem *status = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
+  status.button.title = @"KN";
+  NSMenu *status_menu = [[NSMenu alloc] initWithTitle:@"Status"];
+  [status_menu addItem:item(@"Status one")];
+  [status_menu addItem:item(@"Status two")];
+  status.menu = status_menu;
+
   [window makeKeyAndOrderFront:nil];
   [window makeFirstResponder:table];
   [NSApp activateIgnoringOtherApps:YES];
@@ -599,7 +768,7 @@ auto keynav_fixture_window(double seconds) -> int {
 
 auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, bool spotlight) -> int {
   // Whatever happens, never leave a tap that swallows keys behind.
-  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{
     std::printf("watchdog: giving up\n");
     std::fflush(stdout);
     _exit(3);
@@ -899,13 +1068,18 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
     check("hints: esc hid the labels", hint_counts_now().hides == hides_before + 1, "");
     expect("hints: then j scrolls (swallowed)", press(kVK_ANSI_J), false);
 
-    // Typed before the labels appear: buffered, then applied.
+    // Typed before the labels appear: buffered, then applied. Labels can
+    // change between sessions (status items come and go), so the label is
+    // taken from a session just before.
     focus(table);
     {
+      show_hints();
+      const std::string fresh_label = button ? label_for(copy_frame(button)) : "";
+      press(kVK_Escape);
       const auto before = hint_counts_now();
       post(kVK_ANSI_F, true, 0, 0);
       post(kVK_ANSI_F, false, 0, 0);
-      for (const char character : button_label) {
+      for (const char character : fresh_label) {
         post(key_code_for(character), true, 0, 0);
         post(key_code_for(character), false, 0, 0);
       }
@@ -952,6 +1126,165 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
     if (row) CFRelease(row);
     if (button) CFRelease(button);
     if (checkbox) CFRelease(checkbox);
+  }
+
+  // Menus: the menu bar, chained hints, menu mode, a pop-up button and a
+  // status item.
+  {
+    std::printf("== menus\n");
+    AXUIElementRef actions = menu_bar_item(app, @"Actions");
+    AXUIElementRef popup = find_by_identifier(app, @"kn-popup");
+    auto title = [&] { return window_title(app); };
+    auto labels = [] { return std::to_string(hint_counts_now().labels) + " labels"; };
+    auto close_menus = [] {
+      for (int i = 0; i < 3 && menu_open(); ++i) {
+        press(kVK_Escape);
+      }
+    };
+    auto open_actions = [&] {
+      AXUIElementPerformAction(actions, kAXPressAction);
+      pump(0.3);
+    };
+
+    focus(table);
+    const double shown_ms = show_hints();
+    const std::string actions_label = actions ? label_for(copy_frame(actions)) : "";
+    check("menus: f labels the menu bar's Actions menu", !actions_label.empty(),
+          labels() + " in " + std::to_string(static_cast<int>(shown_ms)) + " ms");
+    int shows = hint_counts_now().shows;
+    const auto opened_at = std::chrono::steady_clock::now();
+    type_label(actions_label);
+    bool chained = wait_for_shows(shows, 1.5);
+    const double chain_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - opened_at).count();
+    check("menus: its label opens the menu and hints it", chained && menu_open(),
+          std::to_string(static_cast<int>(chain_ms)) + " ms after the label");
+    check("menus: only the open menu's enabled items", hint_counts_now().labels == 3, labels());
+
+    AXUIElementRef more = menu_item(actions, @"More");
+    shows = hint_counts_now().shows;
+    type_label(more ? label_for(copy_frame(more)) : "");
+    chained = wait_for_shows(shows, 1.5);
+    check("menus: a submenu's label opens it and hints both", chained && hint_counts_now().labels == 5, labels());
+    AXUIElementRef deep = menu_item(more, @"Deep");
+    type_label(deep ? label_for(copy_frame(deep)) : "");
+    pump(0.5);
+    check("menus: a menu item's label chooses it", title() == "KN fixture: Deep" && !menu_open(), title());
+    if (deep) CFRelease(deep);
+    if (more) CFRelease(more);
+    close_menus();
+
+    open_actions();
+    check("menu mode: the menu is open", menu_open(), "");
+    expect("menu mode: j (swallowed: down)", press(kVK_ANSI_J), false);
+    expect("menu mode: j again", press(kVK_ANSI_J), false);
+    expect("menu mode: return passes", press(kVK_Return), true);
+    pump(0.3);
+    check("menu mode: j j return chose Second", title() == "KN fixture: Second", title());
+    close_menus();
+
+    open_actions();
+    press(kVK_ANSI_J);
+    press(kVK_ANSI_J);
+    expect("menu mode: k (swallowed: up)", press(kVK_ANSI_K), false);
+    press(kVK_Return);
+    pump(0.3);
+    check("menu mode: j j k return chose First", title() == "KN fixture: First", title());
+    close_menus();
+
+    open_actions();
+    press(kVK_ANSI_J);
+    press(kVK_ANSI_J);
+    press(kVK_ANSI_J);  // past Off and the separator: More
+    expect("menu mode: l (swallowed: right)", press(kVK_ANSI_L), false);
+    press(kVK_ANSI_J);
+    press(kVK_Return);
+    pump(0.3);
+    check("menu mode: j j j l j return chose Deeper", title() == "KN fixture: Deeper", title());
+    close_menus();
+
+    open_actions();
+    expect("menu mode: held j (all swallowed)", press(kVK_ANSI_J, 0, 0, 1), false);
+    press(kVK_Return);
+    pump(0.3);
+    check("menu mode: held j moved twice (its autorepeat too)", title() == "KN fixture: Second", title());
+    close_menus();
+
+    open_actions();
+    expect("menu mode: d passes (type-select)", press(kVK_ANSI_D), true);
+    expect("menu mode: esc passes", press(kVK_Escape), true);
+    pump(0.2);
+    check("menu mode: esc closed the menu", !menu_open(), "");
+    close_menus();
+
+    open_actions();
+    shows = hint_counts_now().shows;
+    expect("menu mode: f (swallowed)", press(kVK_ANSI_F), false);
+    check("menu mode: f hints the menu", wait_for_shows(shows, 1.0) && hint_counts_now().labels == 3, labels());
+    expect("menu mode: esc ends hints (swallowed)", press(kVK_Escape), false);
+    check("menu mode: and the menu stays open", menu_open(), "");
+    close_menus();
+    pump(0.2);
+    check("menu mode: then esc closes it", !menu_open(), "");
+
+    focus(table);
+    show_hints();
+    shows = hint_counts_now().shows;
+    type_label(popup ? label_for(copy_frame(popup)) : "");
+    chained = wait_for_shows(shows, 1.5);
+    check("menus: a pop-up button's label opens and hints its menu", chained && hint_counts_now().labels == 3,
+          labels());
+    AXUIElementRef three = menu_item(popup, @"Three");
+    type_label(three ? label_for(copy_frame(three)) : "");
+    pump(0.5);
+    check("menus: its item's label chooses it", title() == "KN fixture: Three", title());
+    if (three) CFRelease(three);
+    close_menus();
+
+    // A context menu (the text field's).
+    focus(field);
+    AXUIElementPerformAction(field, kAXShowMenuAction);
+    pump(0.4);
+    check("context menu: open", menu_open(), "");
+    expect("context menu: j (swallowed: down)", press(kVK_ANSI_J), false);
+    shows = hint_counts_now().shows;
+    press(kVK_ANSI_F);
+    check("context menu: f hints its items", wait_for_shows(shows, 1.0) && hint_counts_now().labels >= 3, labels());
+    press(kVK_Escape);
+    close_menus();
+    pump(0.2);
+    check("context menu: closed", !menu_open(), "");
+
+    AXUIElementRef status = status_item_of(app);
+    const CGRect status_frame = status ? copy_frame(status) : CGRectNull;
+    if (status == nullptr || CGRectIsNull(status_frame) ||
+        !CGRectContainsRect(CGDisplayBounds(CGMainDisplayID()), status_frame)) {
+      std::printf("  skip status item: not on screen (the menu bar is full)\n");
+    } else {
+      focus(table);
+      show_hints();
+      const std::string status_label = label_for(status_frame);
+      check("menus: the status item has a label", !status_label.empty(), labels());
+      shows = hint_counts_now().shows;
+      const auto pressed_at = std::chrono::steady_clock::now();
+      type_label(status_label);
+      chained = wait_for_shows(shows, 1.5);
+      check("menus: its label opens its menu and hints it", chained && hint_counts_now().labels == 2,
+            labels() + ", " +
+                std::to_string(static_cast<int>(std::chrono::duration<double, std::milli>(
+                                                    std::chrono::steady_clock::now() - pressed_at)
+                                                    .count())) +
+                " ms");
+      AXUIElementRef one = menu_item(status, @"Status one");
+      type_label(one ? label_for(copy_frame(one)) : "");
+      pump(0.5);
+      check("menus: its item's label chooses it", title() == "KN fixture: Status one", title());
+      if (one) CFRelease(one);
+      close_menus();
+    }
+    if (status) CFRelease(status);
+    if (popup) CFRelease(popup);
+    if (actions) CFRelease(actions);
   }
 
   // App rules.
@@ -1351,6 +1684,26 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
             "tabs " + std::to_string(tabs_before) + " -> " + std::to_string(tabs_after));
     }
     check("hints: F left this page where it was", read_page(pid).ok && at().y == 0, "Y=" + std::to_string(at().y));
+
+    // A URL rule for this page, then one for another page. (Another
+    // SpaceHound running behind this probe's tap takes keys this one passes:
+    // the focus-read log shows what this one decided.)
+    const std::string page_rule = "{\"match\": \"" + bundle +
+                                  "\", \"urlPattern\": \"http://127.0.0.1:8765/*\", \"mode\": \"passthrough\"}";
+    write_settings(settings_path, page_rule);
+    (void)runtime.reload_settings();
+    pump(0.3);
+    expect("url rule: j passes on the matching page", press(kVK_ANSI_J), true);
+    write_settings(settings_path, "{\"match\": \"" + bundle +
+                                      "\", \"urlPattern\": \"https://example.com/*\", \"mode\": \"passthrough\"}");
+    (void)runtime.reload_settings();
+    pump(0.3);
+    expect("url rule: another page's rule leaves j bound", press(kVK_ANSI_J), false);
+    write_settings(settings_path, "");
+    (void)runtime.reload_settings();
+    press(kVK_ANSI_G);
+    press(kVK_ANSI_G);
+    settle();
   }
 
   CGEventTapEnable(tap, false);
@@ -1446,6 +1799,11 @@ auto keynav_collect_check(const std::vector<std::string> &bundles, const std::st
   [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
   [NSApp finishLaunching];
   spacehound::keynav::collector_state state;
+  // Menu bar extras, as the runtime keeps them.
+  spacehound::keynav::status_items extras;
+  extras.start();
+  pump(2.0);
+  std::printf("status items: %zu\n", extras.snapshot()->size());
   for (const auto &bundle : bundles) {
     NSArray<NSRunningApplication *> *apps =
         [NSRunningApplication runningApplicationsWithBundleIdentifier:@(bundle.c_str())];
@@ -1479,18 +1837,41 @@ auto keynav_collect_check(const std::vector<std::string> &bundles, const std::st
     CFRelease(app);
     pump(1.5);
     std::printf("== %s\n", bundle.c_str());
+    // KN_OPEN_MENU=N: open the app's Nth menu bar menu first (only menus
+    // are hinted then).
+    AXUIElementRef open_item = nullptr;
+    if (const char *which = getenv("KN_OPEN_MENU")) {
+      AXUIElementRef target_app = AXUIElementCreateApplication(pid);
+      CFTypeRef bar = nullptr;
+      CFTypeRef items = nullptr;
+      if (AXUIElementCopyAttributeValue(target_app, kAXMenuBarAttribute, &bar) == kAXErrorSuccess &&
+          AXUIElementCopyAttributeValue(static_cast<AXUIElementRef>(bar), kAXChildrenAttribute, &items) ==
+              kAXErrorSuccess &&
+          CFArrayGetCount(static_cast<CFArrayRef>(items)) > std::atoi(which)) {
+        open_item = static_cast<AXUIElementRef>(
+            CFRetain(CFArrayGetValueAtIndex(static_cast<CFArrayRef>(items), std::atoi(which))));
+        AXUIElementSetMessagingTimeout(open_item, 0.1F);
+        AXUIElementPerformAction(open_item, kAXPressAction);
+        pump(0.4);
+      }
+      if (items) CFRelease(items);
+      if (bar) CFRelease(bar);
+      CFRelease(target_app);
+    }
     for (int run = 0; run < 3; ++run) {
       const auto start = std::chrono::steady_clock::now();
-      const auto result = spacehound::keynav::collect_hints(state, {.chromium_accessibility = true});
+      const auto result = spacehound::keynav::collect_hints(
+          state, {.chromium_accessibility = true, .status_items = extras.snapshot()});
       const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
       int kinds[4] = {};
       for (const auto &target : result.targets) {
         ++kinds[static_cast<int>(target.kind)];
       }
       std::printf("  run %d: targets=%zu (press=%d link=%d text=%d select=%d) nodes=%zu web=%zu predicate=%d "
-                  "capped=%d ms=%.1f%s\n",
+                  "capped=%d menus=%d menu-bar=%zu status=%zu ms=%.1f%s\n",
                   run, result.targets.size(), kinds[0], kinds[1], kinds[2], kinds[3], result.nodes,
-                  result.web_results, result.used_search_predicate ? 1 : 0, result.capped ? 1 : 0, ms,
+                  result.web_results, result.used_search_predicate ? 1 : 0, result.capped ? 1 : 0,
+                  result.menus ? 1 : 0, result.menu_bar_items, result.status_items, ms,
                   result.pid == pid ? "" : " (another app was focused)");
       std::fflush(stdout);
       if (run == 0) {
@@ -1515,6 +1896,15 @@ auto keynav_collect_check(const std::vector<std::string> &bundles, const std::st
           }
         }
       }
+    }
+    if (open_item != nullptr) {
+      g_source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+      for (int i = 0; i < 2; ++i) {
+        post(kVK_Escape, true, 0, 0);
+        post(kVK_Escape, false, 0, 0);
+        pump(0.2);
+      }
+      CFRelease(open_item);
     }
   }
   (void)url_suffix;

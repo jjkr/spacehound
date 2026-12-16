@@ -53,6 +53,8 @@
 //         or pid plus `51` (window field), `win` (public window fields) and
 //         `loc` (window location), e.g. pid51loc. Run the fixture with
 //         KN_LOG_SCROLLS=1 (and KN_DUMP=1) to see what AppKit receives.
+//   menus SUBCOMMAND ...
+//         Phase 4 spike on menus and status items (see menu_spike.mm).
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -2121,6 +2123,7 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
 auto keynav_fixture_window(double seconds) -> int;
 auto keynav_press(int key_code) -> int;
 auto keynav_listen(double seconds) -> int;
+auto keynav_menu_spike(const std::vector<std::string> &args) -> int;
 auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int;
 auto keynav_collect_check(const std::vector<std::string> &bundles, const std::string &url_suffix) -> int;
 auto keynav_count_tabs(const std::string &bundle) -> int;
@@ -2159,6 +2162,9 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
         return 1;
       }
       return keynav_runtime_check(a.positional[0], std::atoi(a.positional[1].c_str()), a.flag("spotlight"));
+    }
+    if (command == "menus") {
+      return keynav_menu_spike(a.positional);
     }
     if (command == "post-test" && a.positional.size() >= 3) {
       return keynav_post_test(a.positional[0], a.positional.size() > 3 ? std::atoi(a.positional[3].c_str()) : 0,

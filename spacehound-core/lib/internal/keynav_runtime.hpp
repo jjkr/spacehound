@@ -77,6 +77,9 @@ struct focus_read final {
   pid_t pid = 0;
   std::string bundle_id;
   focus_attributes attributes;
+  // The page URL, read only when a URL rule could apply to the app. Never
+  // logged.
+  std::string url;
   bool menu_open = false;
   // SpaceHound itself is active. Its own elements are never read: an AX call
   // on an element of the calling process runs AppKit on the calling thread.
@@ -94,8 +97,9 @@ class focus_reader final {
   focus_reader(const focus_reader &) = delete;
   auto operator=(const focus_reader &) -> focus_reader & = delete;
 
-  // Input thread only.
-  [[nodiscard]] auto read(std::chrono::milliseconds deadline) -> focus_read;
+  // Input thread only. `settings` decides whether the page URL is wanted.
+  [[nodiscard]] auto read(std::chrono::milliseconds deadline,
+                          const std::shared_ptr<const runtime_settings> &settings) -> focus_read;
 
   // Runs `job` on the reader's queue (where AX work for keyboard navigation
   // happens), after any read in flight.
@@ -146,12 +150,15 @@ class controller final {
  private:
   void sync_state(const std::shared_ptr<const runtime_settings> &settings);
   void repeat_scroll(action act, const runtime_settings &settings);
-  auto focus_for(const runtime_settings &settings) -> focus_context;
+  auto focus_for(const std::shared_ptr<const runtime_settings> &settings) -> focus_context;
+  // Menu mode: a scroll direction is an arrow key for the open menu.
+  void post_arrow(action act);
 
   engine engine_;
   focus_reader reader_;
   scroller scroller_{reader_.queue()};
   hint_mode hints_{reader_.queue()};
+  status_items status_items_;
   // Scroll hotkeys held down, by key code (input thread only).
   std::unordered_map<std::uint16_t, action> held_hotkeys_;
   std::atomic<bool> paused_{false};
@@ -160,6 +167,8 @@ class controller final {
   mode last_mode_ = mode::off;
   // Circuit breaker: after a timeout, keys pass for a while without reading.
   std::chrono::steady_clock::time_point backoff_until_{};
+  // Marked, so the tap passes what it posts (menu-mode arrow keys).
+  cg::event_source key_source_;
 };
 
 }  // namespace spacehound::keynav

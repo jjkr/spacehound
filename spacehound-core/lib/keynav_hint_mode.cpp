@@ -3,6 +3,7 @@
 
 #include "internal/keynav_hint_mode.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -23,6 +24,20 @@ namespace diagnostics = spacehound::diagnostics;
 using clock = std::chrono::steady_clock;
 
 const char *const kind_names[] = {"press", "link", "text-input", "select"};
+
+// After a target that opens a menu: how long to wait for the menu's window,
+// how often to look, and how long its items get to appear after it does.
+constexpr auto menu_wait = std::chrono::milliseconds{300};
+constexpr auto menu_poll = std::chrono::milliseconds{10};
+constexpr auto menu_settle = std::chrono::milliseconds{20};
+
+auto menu_window_numbers() -> std::vector<CGWindowID> {
+  std::vector<CGWindowID> result;
+  for (const auto &window : detail::menu_windows()) {
+    result.push_back(window.number);
+  }
+  return result;
+}
 
 auto kind_name(target_kind kind) -> const char * {
   return kind_names[static_cast<int>(kind)];
@@ -115,19 +130,88 @@ void run_on(dispatch_queue_t queue, state_ptr state, Fn fn) {
   });
 }
 
+template <typename Fn>
+void run_after(dispatch_queue_t queue, state_ptr state, std::chrono::milliseconds delay, Fn fn) {
+  dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, std::chrono::nanoseconds{delay}.count()), queue,
+                   new job<Fn>{std::move(state), std::move(fn)}, [](void *raw) {
+                     std::unique_ptr<job<Fn>> work{static_cast<job<Fn> *>(raw)};
+                     work->fn(work->state);
+                   });
+}
+
+void begin_session(const state_ptr &self, bool new_tab, const hint_settings &settings);
+
+// After a target that may open a menu: looks for a menu window that was not
+// open before, every menu_poll until menu_wait has passed, without holding
+// the AX queue in between (a focus read must never wait on this).
+struct menu_watch final {
+  std::vector<CGWindowID> before;
+  std::uint64_t session = 0;
+  hint_settings settings;
+  clock::time_point started{};
+  bool opened = false;
+};
+
+void watch_for_menu(const state_ptr &self, std::shared_ptr<menu_watch> watch, std::chrono::milliseconds delay) {
+  run_after(self->ax_queue, self, delay, [watch](state_ptr &owner) {
+    {
+      const std::lock_guard lock{owner->mutex};
+      if (owner->session != watch->session || owner->input.active()) {
+        return;  // the user moved on meanwhile
+      }
+    }
+    const double waited = std::chrono::duration<double, std::milli>(clock::now() - watch->started).count();
+    if (watch->opened) {
+      os_log_info(diagnostics::keyboard_navigation_log(), "Menu opened; hinting it (wait-ms=%{public}.1f)", waited);
+      auto chained = watch->settings;
+      chained.status_items.reset();
+      begin_session(owner, false, chained);
+      return;
+    }
+    for (const auto number : menu_window_numbers()) {
+      if (std::find(watch->before.begin(), watch->before.end(), number) == watch->before.end()) {
+        watch->opened = true;  // give its items a moment to appear
+        watch_for_menu(owner, watch, menu_settle);
+        return;
+      }
+    }
+    if (clock::now() - watch->started >= menu_wait) {
+      os_log_debug(diagnostics::keyboard_navigation_log(), "No menu opened (wait-ms=%{public}.1f)", waited);
+      return;
+    }
+    watch_for_menu(owner, watch, menu_poll);
+  });
+}
+
 void activate(const state_ptr &self, hint_target target, bool new_tab, const hint_settings &settings) {
   run_on(self->ax_queue, self,
          [target = std::move(target), new_tab, settings](state_ptr &owner) {
            const auto start = clock::now();
+           std::uint64_t session = 0;
+           {
+             const std::lock_guard lock{owner->mutex};
+             session = owner->session;
+           }
+           const auto before = target.opens_menu ? menu_window_numbers() : std::vector<CGWindowID>{};
            const auto result = activate_hint(owner->collector, target,
                                              activate_options{.new_tab = new_tab,
                                                               .new_tab_in_background = settings.new_tab_in_background,
                                                               .restore_cursor = settings.restore_cursor},
                                              owner->source.view());
            os_log_info(diagnostics::keyboard_navigation_log(),
-                       "Hint activated (kind=%{public}s new-tab=%{public}d result=%{public}s ms=%{public}.1f)",
-                       kind_name(target.kind), new_tab ? 1 : 0, activation_name(result),
+                       "Hint activated (kind=%{public}s menu=%{public}d new-tab=%{public}d result=%{public}s "
+                       "ms=%{public}.1f)",
+                       kind_name(target.kind), target.opens_menu ? 1 : 0, new_tab ? 1 : 0, activation_name(result),
                        std::chrono::duration<double, std::milli>(clock::now() - start).count());
+           if (!target.opens_menu || result == activation::failed) {
+             return;
+           }
+           watch_for_menu(owner,
+                          std::make_shared<menu_watch>(menu_watch{.before = before,
+                                                                  .session = session,
+                                                                  .settings = settings,
+                                                                  .started = clock::now()}),
+                          std::chrono::milliseconds{0});
          });
 }
 
@@ -151,30 +235,39 @@ auto hint_mode::active() const -> bool {
 }
 
 void hint_mode::start(bool new_tab, const hint_settings &settings) {
+  begin_session(state_, new_tab, settings);
+}
+
+namespace {
+
+void begin_session(const state_ptr &state, bool new_tab, const hint_settings &settings) {
   std::uint64_t session = 0;
   {
-    const std::lock_guard lock{state_->mutex};
-    if (state_->input.active()) {
-      state_->input.end();
-      state_->hide();
+    const std::lock_guard lock{state->mutex};
+    if (state->input.active()) {
+      state->input.end();
+      state->hide();
     }
-    state_->input.begin();
-    state_->targets.clear();
-    state_->new_tab = new_tab;
-    state_->settings = settings;
-    session = ++state_->session;
-    state_->active.store(true);
+    state->input.begin();
+    state->targets.clear();
+    state->new_tab = new_tab;
+    state->settings = settings;
+    session = ++state->session;
+    state->active.store(true);
   }
-  run_on(state_->ax_queue, state_, [session, settings](state_ptr &self) {
+  run_on(state->ax_queue, state, [session, settings](state_ptr &self) {
     const auto start = clock::now();
-    auto collected = collect_hints(self->collector, collect_options{.chromium_accessibility = settings.chromium_accessibility});
+    auto collected = collect_hints(self->collector, collect_options{.chromium_accessibility = settings.chromium_accessibility,
+                                                                    .status_items = settings.status_items});
     const double ms = std::chrono::duration<double, std::milli>(clock::now() - start).count();
     os_log_info(diagnostics::keyboard_navigation_log(),
                 "Hints collected (targets=%{public}lu nodes=%{public}lu web=%{public}lu predicate=%{public}d "
-                "capped=%{public}d ms=%{public}.1f)",
+                "capped=%{public}d menus=%{public}d menu-bar=%{public}lu status=%{public}lu ms=%{public}.1f)",
                 static_cast<unsigned long>(collected.targets.size()), static_cast<unsigned long>(collected.nodes),
                 static_cast<unsigned long>(collected.web_results), collected.used_search_predicate ? 1 : 0,
-                collected.capped ? 1 : 0, ms);
+                collected.capped ? 1 : 0, collected.menus ? 1 : 0,
+                static_cast<unsigned long>(collected.menu_bar_items),
+                static_cast<unsigned long>(collected.status_items), ms);
 
     std::optional<hint_target> chosen;
     bool new_tab = false;
@@ -219,6 +312,8 @@ void hint_mode::start(bool new_tab, const hint_settings &settings) {
     }
   });
 }
+
+}  // namespace
 
 auto hint_mode::on_key(const key_event &event) -> std::optional<bool> {
   std::optional<hint_target> chosen;

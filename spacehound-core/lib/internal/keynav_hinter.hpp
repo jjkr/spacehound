@@ -12,11 +12,14 @@
 #include <sys/types.h>
 
 #include <cstddef>
+#include <memory>
 #include <unordered_set>
 #include <vector>
 
 #include <spacehound/ax.hpp>
 #include <spacehound/cg.hpp>
+
+#include "keynav_status_items.hpp"
 
 namespace spacehound::keynav {
 
@@ -32,10 +35,18 @@ struct hint_target final {
   CGRect frame{};  // the visible part, global top-left-origin coordinates
   target_kind kind = target_kind::press;
   bool web = false;  // found in web content (by the search predicate)
+  // Opens a menu (a menu bar item, a status item, a pop-up or menu button,
+  // a submenu): hints follow on the menu.
+  bool opens_menu = false;
+  // A menu bar item, status item or menu item: AXPress can block while the
+  // app runs its menu, so a timeout means pressed, never a click.
+  bool in_menu = false;
 };
 
 struct collect_options final {
   bool chromium_accessibility = true;
+  // Menu bar extras to hint along with the focused window (null: none).
+  std::shared_ptr<const status_item_list> status_items;
 };
 
 struct collect_result final {
@@ -46,6 +57,11 @@ struct collect_result final {
   std::size_t web_results = 0;
   bool used_search_predicate = false;
   bool capped = false;
+  // Hinting open menus (only them: nothing else takes a click while a menu
+  // is open). Otherwise the window, the menu bar and the status items.
+  bool menus = false;
+  std::size_t menu_bar_items = 0;
+  std::size_t status_items = 0;
 };
 
 // Remembers which apps had AXManualAccessibility switched on (AX queue only).
@@ -54,8 +70,9 @@ struct collector_state final {
   std::unordered_set<pid_t> manual_accessibility_tried;
 };
 
-// The targets in the focused app's focused window. Empty for SpaceHound's own
-// windows. Bounded by an overall deadline and a target cap.
+// The items of the open menus, if any; otherwise the targets in the focused
+// app's focused window, its menu bar, and the status items. Empty for
+// SpaceHound's own windows. Bounded by an overall deadline and a target cap.
 [[nodiscard]] auto collect_hints(collector_state &state, const collect_options &options) -> collect_result;
 
 struct activate_options final {

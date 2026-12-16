@@ -253,11 +253,53 @@ auto builtin_rules() -> std::span<const app_rule> {
       rule("com.parallels.desktop.console", app_mode::passthrough),
       rule("com.vmware.fusion", app_mode::passthrough),
       rule("com.utmapp.UTM", app_mode::passthrough),
-      // Canvas web apps whose focused element looks like a page
-      rule("*", app_mode::passthrough, "https://docs.google.com/*"),
-      rule("*", app_mode::passthrough, "https://www.figma.com/*"),
   };
-  return rules;
+  static const std::vector<app_rule> all = [] {
+    auto result = rules;
+    // Canvas web apps whose focused element looks like a page: Google Docs,
+    // Sheets and Slides (all under docs.google.com), and Figma. Per browser,
+    // so other apps never pay for reading a URL.
+    for (const auto bundle : browser_bundle_ids()) {
+      result.push_back(rule(bundle, app_mode::passthrough, "https://docs.google.com/*"));
+      result.push_back(rule(bundle, app_mode::passthrough, "https://www.figma.com/*"));
+    }
+    return result;
+  }();
+  return all;
+}
+
+auto browser_bundle_ids() -> std::span<const std::string_view> {
+  static constexpr std::array<std::string_view, 17> ids = {
+      "com.apple.Safari",
+      "com.apple.SafariTechnologyPreview",
+      "com.google.Chrome",
+      "com.google.Chrome.beta",
+      "com.google.Chrome.canary",
+      "org.chromium.Chromium",
+      "org.mozilla.firefox",
+      "org.mozilla.firefoxdeveloperedition",
+      "org.mozilla.nightly",
+      "com.microsoft.edgemac",
+      "com.brave.Browser",
+      "company.thebrowser.Browser",  // Arc
+      "company.thebrowser.dia",
+      "com.vivaldi.Vivaldi",
+      "com.operasoftware.Opera",
+      "com.kagi.kagimacOS",  // Orion
+      "app.zen-browser.zen",
+  };
+  return ids;
+}
+
+auto rules_need_url(std::span<const app_rule> user_rules,
+                    std::span<const app_rule> builtins,
+                    std::string_view bundle_id) -> bool {
+  const auto needs = [&](std::span<const app_rule> rules) {
+    return std::ranges::any_of(rules, [&](const app_rule &value) {
+      return !value.url_pattern.empty() && rule_matches_app(value, bundle_id);
+    });
+  };
+  return needs(user_rules) || needs(builtins);
 }
 
 auto glob_match(std::string_view pattern, std::string_view text) -> bool {
@@ -370,6 +412,35 @@ auto classify(const focus_attributes &attributes) -> focus_kind {
 // ---------------------------------------------------------------------------
 // Engine
 
+auto is_menu_action(action value) noexcept -> bool {
+  switch (value) {
+    case action::scroll_down:
+    case action::scroll_up:
+    case action::scroll_left:
+    case action::scroll_right:
+    case action::link_hints:
+    case action::link_hints_new_tab:
+      return true;
+    default:
+      return false;
+  }
+}
+
+auto menu_arrow_key_code(action value) noexcept -> std::uint16_t {
+  switch (value) {
+    case action::scroll_down:
+      return 125;  // kVK_DownArrow
+    case action::scroll_up:
+      return 126;  // kVK_UpArrow
+    case action::scroll_left:
+      return 123;  // kVK_LeftArrow
+    case action::scroll_right:
+      return 124;  // kVK_RightArrow
+    default:
+      return 0;
+  }
+}
+
 auto mode_name(mode value) noexcept -> std::string_view {
   switch (value) {
     case mode::off:
@@ -415,17 +486,21 @@ auto engine::on_key(const key_event &event,
     if (held == held_.end()) {
       return decision{.effective = mode::normal};
     }
-    decision result{.swallow = true, .released = held->second, .effective = mode::normal};
+    const bool in_menu = held_in_menu_.erase(event.key_code) > 0;
+    decision result{.swallow = true, .released = held->second, .effective = in_menu ? mode::menu : mode::normal};
     held_.erase(held);
     return result;
   }
 
   if (const auto held = held_.find(event.key_code); held != held_.end()) {
     if (event.autorepeat) {
-      return decision{
-          .swallow = true, .repeat = true, .repeating = held->second, .effective = mode::normal};
+      return decision{.swallow = true,
+                      .repeat = true,
+                      .repeating = held->second,
+                      .effective = held_in_menu_.contains(event.key_code) ? mode::menu : mode::normal};
     }
     held_.erase(held);  // its key-up was lost
+    held_in_menu_.erase(event.key_code);
   }
 
   if (event.command || event.control || event.option) {
@@ -449,6 +524,11 @@ auto engine::decide_down(const key_event &event,
     insert_pid_.reset();
   }
 
+  if (focus.kind == focus_kind::menu) {
+    // An open menu has the keyboard, whatever the app's rule: even in a
+    // terminal, j in a menu means down.
+    return run_menu_binding(event, keys);
+  }
   if (focus.rule.mode == app_mode::passthrough) {
     pending_.clear();
     return decision{.effective = mode::passthrough};
@@ -466,8 +546,7 @@ auto engine::decide_down(const key_event &event,
       pending_.clear();
       return decision{.effective = mode::insert_auto};
     case focus_kind::menu:
-      pending_.clear();
-      return decision{.effective = mode::menu};
+      return run_menu_binding(event, keys);
     case focus_kind::unknown:
       if (policy == uncertain_policy::passthrough) {
         pending_.clear();
@@ -519,11 +598,28 @@ auto engine::run_binding(const key_event &event, const focus_context &focus, con
   return decision{.effective = mode::normal};
 }
 
+// One key, no sequences: a pending prefix is dropped, and keys that start a
+// longer binding (g of gg) reach the menu, whose type-select wants letters.
+auto engine::run_menu_binding(const key_event &event, const keymap &keys) -> decision {
+  pending_.clear();
+  if (event.character == 0) {
+    return decision{.effective = mode::menu};
+  }
+  const auto found = keys.lookup(sequence{event.character});
+  if (found.kind != match_kind::complete || !found.act || !is_menu_action(*found.act)) {
+    return decision{.effective = mode::menu};
+  }
+  held_[event.key_code] = found.act;
+  held_in_menu_[event.key_code] = true;
+  return decision{.swallow = true, .command = found.act, .effective = mode::menu};
+}
+
 void engine::reset() {
   pending_.clear();
   pending_pid_ = 0;
   insert_pid_.reset();
   held_.clear();
+  held_in_menu_.clear();
 }
 
 }  // namespace spacehound::keynav

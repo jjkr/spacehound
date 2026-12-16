@@ -30,6 +30,7 @@ constexpr auto focus_deadline = std::chrono::milliseconds{25};
 constexpr auto timeout_backoff = std::chrono::seconds{3};
 constexpr std::size_t max_bundle_cache = 256;
 constexpr int max_ancestor_depth = 40;
+constexpr int max_url_ancestor_depth = 30;
 
 using detail::copy_element;
 using detail::copy_role;
@@ -68,31 +69,49 @@ auto read_attributes(ax::ui_element_view element, AXError &error) -> focus_attri
   return result;
 }
 
-// Whether a menu is open anywhere: menus (the menu bar's, context menus,
-// status-item menus of other processes) are windows at the pop-up menu level.
-auto menu_window_on_screen() -> bool {
-  const cf::retained<CFArrayRef> windows = cf::adopt(
-      CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-                                 kCGNullWindowID));
-  if (!windows) {
-    return false;
-  }
-  const CFIndex count = CFArrayGetCount(windows.get());
-  for (CFIndex index = 0; index < count; ++index) {
-    const auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(windows.get(), index));
-    const auto layer = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowLayer));
-    const auto alpha = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowAlpha));
-    int value = 0;
-    double opacity = 1.0;
-    if (alpha != nullptr) {
-      (void)CFNumberGetValue(alpha, kCFNumberDoubleType, &opacity);
+// The page URL around the focused element: the element itself when it is a
+// web area (as when the page has focus), else its nearest web area ancestor.
+// Empty outside web content.
+auto read_page_url(ax::ui_element_view focused, std::string_view role) -> std::string {
+  const auto url_of = [](ax::ui_element_view web_area) -> std::string {
+    cf::type value;
+    if (web_area.copy_attribute_value(cf::string_view{kAXURLAttribute}, value) != kAXErrorSuccess ||
+        value.get() == nullptr || CFGetTypeID(value.get()) != CFURLGetTypeID()) {
+      return {};
     }
-    if (layer != nullptr && CFNumberGetValue(layer, kCFNumberIntType, &value) &&
-        value == kCGPopUpMenuWindowLevel && opacity > 0.0) {
-      return true;
-    }
+    return to_utf8(CFURLGetString(static_cast<CFURLRef>(value.get())));
+  };
+  if (role == "AXWebArea") {
+    return url_of(focused);
   }
-  return false;
+  static const std::array<CFStringRef, 2> names = {kAXRoleAttribute, kAXParentAttribute};
+  const cf::retained<CFArrayRef> attributes = cf::adopt(CFArrayCreate(
+      kCFAllocatorDefault, reinterpret_cast<const void **>(const_cast<CFStringRef *>(names.data())),
+      static_cast<CFIndex>(names.size()), &kCFTypeArrayCallBacks));
+  auto current = copy_element(focused, ax::parent_attribute);
+  for (int depth = 0; depth < max_url_ancestor_depth && current; ++depth) {
+    (void)current.view().set_messaging_timeout(element_timeout_seconds);
+    cf::type values;
+    if (current.view().copy_multiple_attribute_values(cf::view<CFArrayRef>{attributes.get()}, false, values) !=
+            kAXErrorSuccess ||
+        !values.is<CFArrayRef>()) {
+      return {};
+    }
+    const auto array = values.cast<CFArrayRef>().get();
+    const auto ancestor_role = to_utf8(CFArrayGetValueAtIndex(array, 0));
+    if (ancestor_role == "AXWebArea") {
+      return url_of(current.view());
+    }
+    if (ancestor_role == "AXWindow" || ancestor_role == "AXApplication") {
+      return {};
+    }
+    const CFTypeRef parent = CFArrayGetValueAtIndex(array, 1);
+    if (!is_element(parent)) {
+      return {};
+    }
+    current = ax::ui_element::retain(ax::ui_element_view{static_cast<AXUIElementRef>(parent)});
+  }
+  return {};
 }
 
 }  // namespace
@@ -224,7 +243,7 @@ struct focus_reader::shared_state final {
   }
 
   // Runs on the queue.
-  auto read_focus() -> focus_read {
+  auto read_focus(const runtime_settings *settings = nullptr) -> focus_read {
     const auto start = clock::now();
     focus_read result;
     auto finish = [&] {
@@ -254,8 +273,15 @@ struct focus_reader::shared_state final {
       if (result.pid != 0) {
         result.bundle_id = bundle_id(result.pid);
       }
+      // A URL rule only changes how non-text keys are handled: a text input
+      // gets every key either way.
+      if (settings != nullptr && result.attributes.readable && !result.bundle_id.empty() &&
+          classify(result.attributes) != focus_kind::text_input &&
+          rules_need_url(settings->user_rules, builtin_rules(), result.bundle_id)) {
+        result.url = read_page_url(focused.view(), result.attributes.role);
+      }
     }
-    result.menu_open = menu_window_on_screen();
+    result.menu_open = detail::menu_open(system_wide.view());
     result.result = result.attributes.readable ? focus_read::status::ok : focus_read::status::failed;
     return finish();
   }
@@ -277,6 +303,7 @@ template <typename State>
 struct read_job final {
   std::shared_ptr<State> state;
   std::shared_ptr<read_slot> slot;
+  std::shared_ptr<const runtime_settings> settings;
 };
 
 }  // namespace
@@ -307,7 +334,8 @@ auto focus_reader::queue() const -> dispatch_queue_t {
   return state_->queue;
 }
 
-auto focus_reader::read(std::chrono::milliseconds deadline) -> focus_read {
+auto focus_reader::read(std::chrono::milliseconds deadline,
+                        const std::shared_ptr<const runtime_settings> &settings) -> focus_read {
   bool expected = false;
   if (!state_->busy.compare_exchange_strong(expected, true)) {
     return focus_read{.result = focus_read::status::busy};
@@ -316,11 +344,11 @@ auto focus_reader::read(std::chrono::milliseconds deadline) -> focus_read {
   async(
       [](void *raw) {
         std::unique_ptr<read_job<shared_state>> job{static_cast<read_job<shared_state> *>(raw)};
-        job->slot->result = job->state->read_focus();
+        job->slot->result = job->state->read_focus(job->settings.get());
         job->state->busy.store(false);
         dispatch_semaphore_signal(job->slot->done);
       },
-      new read_job<shared_state>{.state = state_, .slot = slot});
+      new read_job<shared_state>{.state = state_, .slot = slot, .settings = settings});
   const auto wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(deadline).count();
   if (dispatch_semaphore_wait(slot->done, dispatch_time(DISPATCH_TIME_NOW, wait_ns)) != 0) {
     return focus_read{.result = focus_read::status::timeout};
@@ -331,7 +359,29 @@ auto focus_reader::read(std::chrono::milliseconds deadline) -> focus_read {
 // ---------------------------------------------------------------------------
 // Controller
 
-controller::controller() = default;
+controller::controller() : key_source_(cg::event_source::create(kCGEventSourceStateHIDSystemState)) {
+  if (key_source_) {
+    key_source_.set_user_data(detail::synthetic_event_marker);
+  }
+}
+
+void controller::post_arrow(action act) {
+  const auto code = menu_arrow_key_code(act);
+  if (code == 0) {
+    return;
+  }
+  for (const bool down : {true, false}) {
+    CGEventRef event = CGEventCreateKeyboardEvent(key_source_.get(), code, down);
+    if (event == nullptr) {
+      return;
+    }
+    // Arrow keys carry these flags from a real keyboard; menus don't mind
+    // either way, but text views do.
+    CGEventSetFlags(event, kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn);
+    CGEventPost(kCGHIDEventTap, event);
+    CFRelease(event);
+  }
+}
 
 auto controller::toggle_paused() -> bool {
   const bool paused = !paused_.load();
@@ -348,16 +398,21 @@ void controller::sync_state(const std::shared_ptr<const runtime_settings> &setti
     hints_.cancel("settings");
     settings_seen_ = settings;
     paused_seen_ = paused;
+    if (settings && settings->enabled && !paused) {
+      status_items_.start();
+    } else {
+      status_items_.stop();
+    }
   }
 }
 
-auto controller::focus_for(const runtime_settings &settings) -> focus_context {
+auto controller::focus_for(const std::shared_ptr<const runtime_settings> &settings) -> focus_context {
   focus_context focus;
   const auto now = clock::now();
   if (now < backoff_until_) {
     return focus;  // unknown, no rule: the uncertain-focus policy applies
   }
-  const auto read = reader_.read(focus_deadline);
+  const auto read = reader_.read(focus_deadline, settings);
   if (read.result == focus_read::status::timeout) {
     backoff_until_ = now + timeout_backoff;
     os_log_info(diagnostics::keyboard_navigation_log(),
@@ -374,15 +429,16 @@ auto controller::focus_for(const runtime_settings &settings) -> focus_context {
   }
   focus.kind = read.menu_open ? focus_kind::menu : classify(read.attributes);
   if (!read.bundle_id.empty()) {
-    focus.rule = resolve_rules(settings.user_rules, builtin_rules(), read.bundle_id, {});
+    focus.rule = resolve_rules(settings->user_rules, builtin_rules(), read.bundle_id, read.url);
   }
   os_log_debug(diagnostics::keyboard_navigation_log(),
                "Focus read (status=%{public}s kind=%{public}s role=%{public}s rule=%{public}s "
-               "error=%{public}d ms=%{public}.2f)",
+               "url=%{public}d error=%{public}d ms=%{public}.2f)",
                focus_read_status_name(read.result).data(),
                focus_kind_name(focus.kind).data(),
                read.attributes.role.c_str(),
                !focus.rule.matched ? "none" : (focus.rule.builtin ? "builtin" : "user"),
+               read.url.empty() ? 0 : 1,
                static_cast<int>(read.error),
                read.elapsed_ms);
   return focus;
@@ -412,13 +468,29 @@ auto controller::on_key_event(cg::event_view event,
   }
 
   const bool needs_focus = engine_.needs_focus(key, settings->keys);
-  const auto focus = needs_focus ? focus_for(*settings) : focus_context{};
+  const auto focus = needs_focus ? focus_for(settings) : focus_context{};
   const auto decision = engine_.on_key(key, focus, settings->keys, settings->policy);
 
   if (needs_focus && decision.effective != last_mode_) {
     os_log_debug(diagnostics::keyboard_navigation_log(), "Mode %{public}s -> %{public}s",
                  mode_name(last_mode_).data(), mode_name(decision.effective).data());
     last_mode_ = decision.effective;
+  }
+  if (decision.effective == mode::menu) {
+    // Menu mode: directions are arrow keys (each autorepeat one more), and
+    // f hints the menu's items.
+    if (decision.command) {
+      os_log_debug(diagnostics::keyboard_navigation_log(), "Menu command (action=%{public}s)",
+                   action_id(*decision.command).data());
+      if (*decision.command == action::link_hints || *decision.command == action::link_hints_new_tab) {
+        start_hints(false, *settings);
+      } else {
+        post_arrow(*decision.command);
+      }
+    } else if (decision.repeating) {
+      post_arrow(*decision.repeating);
+    }
+    return decision.swallow;
   }
   if (decision.command) {
     os_log_debug(diagnostics::keyboard_navigation_log(), "Command (action=%{public}s)",
@@ -443,10 +515,13 @@ void controller::set_hint_presenter(const daemon::hint_presenter &presenter) {
 }
 
 void controller::start_hints(bool new_tab, const runtime_settings &settings) {
+  status_items_.start();  // in case no key came first (a hint hotkey)
   hints_.start(new_tab, hint_settings{.characters = settings.hint_characters,
                                       .chromium_accessibility = settings.chromium_accessibility,
                                       .new_tab_in_background = settings.new_tab_in_background,
-                                      .restore_cursor = settings.restore_cursor_after_click});
+                                      .restore_cursor = settings.restore_cursor_after_click,
+                                      .status_items = status_items_.snapshot()});
+  status_items_.refresh();  // for the next session: this one has its snapshot
 }
 
 void controller::cancel_hints(const char *reason) {

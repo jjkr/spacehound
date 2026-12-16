@@ -138,6 +138,7 @@ set(SPACEHOUND_SOURCES
   lib/keynav_scroll.cpp
   lib/keynav_scroller.cpp
   lib/keynav_hints.cpp
+  lib/keynav_status_items.cpp
   lib/keynav_hinter.cpp
   lib/keynav_hint_mode.cpp
   lib/settings.cpp
@@ -308,7 +309,8 @@ if(SPACEHOUND_BUILD_EXAMPLES)
   # once; the probe itself is a dylib the host loads, so rebuilding the probe
   # does not invalidate the grant.
   add_library(
-    keynav_probe MODULE examples/keynav_probe/probe.mm examples/keynav_probe/runtime_check.mm)
+    keynav_probe MODULE examples/keynav_probe/probe.mm examples/keynav_probe/runtime_check.mm
+                examples/keynav_probe/menu_spike.mm)
   target_compile_options(keynav_probe PRIVATE -fobjc-arc)
   target_link_libraries(
     keynav_probe

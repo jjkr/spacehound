@@ -377,6 +377,7 @@ Three principles drive the design:
 | **Input thread** (new, `QOS_CLASS_USER_INTERACTIVE`, own `CFRunLoop`) | The active event tap (`keyDown`, `keyUp`, gesture, and since Phase 3 `leftMouseDown`/`rightMouseDown`/`otherMouseDown`, which always pass and only end hint mode) | Moving the tap off main also protects existing hotkeys from main-thread hiccups (Settings window, AppKit layout) |
 | **AX thread** (new, own `CFRunLoop`) | `AXObserver` run loop sources, focus classification, hint collection, AX actions | All AX IPC happens here, with per-app messaging timeouts. *Built so far as a serial dispatch queue (`com.jjkr.spacehound.keyboard-navigation`): focus reads, leaving text fields, and scroll target resolution* |
 | **Scroll queue** (serial dispatch queue, user-interactive) | The scroll animator and its 120 Hz timer; posts the scroll events | Separate from AX work, so a slow app never stutters an animation *(Phase 2)* |
+| **Status items queue** (serial dispatch queue, utility) | The menu bar extras cache: scans running apps on a 10 s timer | Separate from the AX queue, because a full scan can take a second and focus reads must never wait on it *(Phase 4)* |
 | **Main thread** | Overlay windows, HUD, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
 
 Moving the tap means `runtime_context::config` is read on the input thread and
@@ -433,15 +434,17 @@ element is the process-wide default for every AX call. So:
 
 One read covers the element's pid, `AXRole`, `AXSubrole`, and
 `AXEditableAncestor` (one `AXUIElementCopyMultipleAttributeValues`). It also
-covers the app's bundle id (cached per pid) and an open-menu check: any window
-at the pop-up menu level. It takes ~1.4 ms end to end. The read never touches
+covers the app's bundle id (cached per pid) and an open-menu check: a window
+at the pop-up menu level that holds an `AXMenu` (Phase 4, §5.2). For an app
+that a URL rule could match, it reads the page URL too (§5.3). It takes ~1.4 ms
+end to end. The read never touches
 SpaceHound's own UI: AX calls on our own elements run AppKit on the calling
 thread. While SpaceHound is active, keys pass through.
 
-A snapshot published by an AX thread with `AXObserver`s is still planned for
-what a single read can't cover: the browser URL for `urlPattern` rules
-(§5.3), and menus. Phase 1 resolves app rules by bundle id only, so URL rules
-don't match yet.
+The snapshot that an AX thread with `AXObserver`s would publish is no longer
+needed. Phase 4 found that a single read covers the browser URL (the focused
+element is the web area itself) and that menus are best found through the
+window list (§5.2).
 
 ---
 
@@ -486,8 +489,14 @@ settable on Chrome's `<select>`. `AXEditable` was never set in any engine.
 Neither is used. Contenteditable regions report `AXTextArea` in all three
 engines (Firefox adds subrole `AXApplicationGroup`).
 
-`menu_open` if role is `AXMenu`/`AXMenuItem`, or a menu is known open via
-notification or window list.
+`menu_open` if role is `AXMenu`/`AXMenuItem`, or a menu is open. Focus doesn't
+move into a menu (it stays on the window's element), so the read checks the
+window list instead. Menus of every kind and process are windows at
+`kCGPopUpMenuWindowLevel`. A window there counts only when a hit test at a
+point inside it, asked of the system-wide element, finds a menu item whose
+parent is an `AXMenu` (~1 ms, and only while such a window is on screen). So
+any other window at that level can't turn on menu mode. SpaceHound's own
+menus count without asking.
 
 `unknown` if the focused element can't be read (error, timeout, or the app has
 no AX tree), **or** the element is the application itself with no focused
@@ -500,11 +509,18 @@ tests cover every role combination with fakes.
 
 ### 5.3 App rule resolution
 
-`app_rules::resolve(bundle_id, url) → {mode, pass_keys}`. User rules are
-checked first (URL-specific before app-wide), then built-ins. For URL rules,
-the AX thread reads `AXURL` from the focused window's `AXWebArea` on
-focused-window change and on `AXTitleChanged` (navigation usually changes the
-title) and stores it in the snapshot. URLs are never logged.
+`resolve_rules(user, builtins, bundle_id, url) → {mode, pass_keys}`. User
+rules are checked first (URL-specific before app-wide), then built-ins.
+
+**Revised in Phase 4.** The focus read fetches the URL only when some rule
+with a URL pattern matches the app (`rules_need_url`), and only for a focused
+element that isn't a text input, since a text input gets every key either way.
+When the page has focus, the focused element is the `AXWebArea` itself in
+Safari, Chrome and Firefox, and its `AXURL` costs 0.1 ms. Otherwise the read
+walks up at most 30 ancestors to the nearest web area, with one batched read
+per step. The built-in URL rules (Google Docs, Sheets and Slides under
+`docs.google.com`, and Figma) are per browser (`browser_bundle_ids()`), so no
+other app pays for a URL. URLs are never logged.
 
 ---
 
@@ -516,14 +532,28 @@ Collection runs on the AX thread when hint mode starts. Roots, in order:
 
 1. The focused window (`AXFocusedWindow` of the focused app)
 2. The app's `AXMenuBar` (menu bar items only; children of closed menus are skipped)
-3. Any open menu (`AXMenu` elements reachable from the focused element or menu bar, or from the out-of-process menu owner)
+3. Any open menu. **Revised in Phase 4:** open menus aren't children of the
+   app, and focus doesn't move into them. Each window at the pop-up menu level
+   is hit-tested through the system-wide element to find its `AXMenu` (a
+   context menu's window can belong to a helper process while its elements
+   belong to the app). Then that menu's enabled `AXMenuItem`s are read,
+   clipped to the window (long menus scroll). The front menu comes first, so
+   a submenu's items get the first labels.
 4. Menu bar extras: `AXExtrasMenuBar` of every running app that has one,
-   **kept in a cache** that refreshes in the background on app
-   launch/terminate and every N seconds. Querying ~30 apps on every `f` is too
-   slow
+   **kept in a cache** (`keynav_status_items`) on its own utility queue.
+   - Apps running at start are asked at once. A new app is asked 2 s and 30 s
+     after it appears, since items appear once it has finished launching.
+   - Every 10 minutes all apps are asked again. Every 2 minutes, and after
+     each `f`, the known owners' items are read again (a few ms).
+   - An app that times out (100 ms) is never asked again. On this Mac, 7
+     WebKit content processes took 0.7 s of a 1.1 s full scan that way.
+   - `f` uses the cached elements and reads only their frames. Items off
+     screen (behind the notch, or hidden by a menu bar manager) drop out.
+     SpaceHound's own status item is never read through AX.
 
 When a menu is open, **only** the menu is hinted. That is what the user is
-looking at, and it keeps labels short.
+looking at, and it keeps labels short. A window at the menu level that holds
+no readable menu is ignored, and the window is hinted as usual.
 
 Traversal is breadth-first with these rules, designed to keep a typical native
 window under ~50 ms and a heavy web page under ~300 ms:
@@ -598,10 +628,22 @@ table). Implementation notes:
   to Chrome links.
 - **New tab (`F`)**: synthetic ⌘-click (or ⌘⇧-click) at the element's center.
   `AXPress` cannot carry modifiers.
-- **Chained hints**: after activating a menu bar item, pop-up button, menu
-  button, submenu item, or status item, wait (≤300 ms) for
-  `kAXMenuOpenedNotification` or a pop-up-layer window and then re-enter hint
-  mode on that menu.
+- **Chained hints** (**revised in Phase 4**): after activating a menu bar item,
+  pop-up button, menu button, submenu item, or status item, look for a new
+  window at the pop-up menu level every 10 ms for up to 300 ms. Then wait
+  20 ms for the items and re-enter hint mode on that menu.
+  - The wait runs as `dispatch_after` steps on the AX queue, so a focus read
+    (as for the `j` that follows) never waits behind it.
+  - The chain is dropped if a new session started or hint mode is active
+    meanwhile.
+- **Menu presses** (Phase 4):
+  - An app can run a status item's menu before it replies to `AXPress`. It
+    then times out with the menu open. So a press that opens a menu uses a
+    60 ms timeout. A timeout counts as pressed for menu bar items, status items
+    and menu items, and for pop-up and menu buttons when a menu opened.
+  - A menu item whose action runs before the reply (an Open… panel) is never
+    clicked after a timeout either: the click would land on whatever the menu
+    covered.
 - **Synthetic events** use the existing marked `CGEventSource`
   (`synthetic_event_marker`), so the tap ignores them.
 - **JS-only clickable elements** (a `div` with a click handler and no role) may
@@ -940,6 +982,48 @@ Status: ✅ done.
 - URL-based app rules for browsers, with built-in rules for Google
   Docs/Sheets/Slides and Figma
 
+Status: ✅ done.
+
+- **Done:**
+  - Menu mode in the engine: with a menu open, only `j`/`k`/`h`/`l` and
+    `f`/`F` run, as single keys. The runtime posts ↓/↑/←/→ (marked, so the
+    tap passes them), one per key-down and autorepeat. Every other key reaches
+    the menu: `Esc`, `Return`, and letters for type-select, including `g`. An
+    open menu wins over app rules, so `j` moves in a terminal's menu too.
+  - Hints on open menus only, found through the window list and a hit test
+    (§6.1). Menu bar items, and status items from a background cache
+    (`keynav_status_items.{hpp,cpp}`), are added to the window's targets.
+  - Chained hints after a menu bar item, status item, pop-up or menu button,
+    or submenu item (§6.4).
+  - URL rules: the focus read fetches the page URL for apps a URL rule
+    matches. The built-in rules for Google Docs, Sheets, Slides and Figma
+    apply in 17 browsers (§5.3).
+  - Probe: a `menus` command (the spike), and the `collect` command now
+    reports menus, menu bar items and status items. The fixture has a menu bar
+    (with a disabled item, a separator and a submenu), a pop-up button and a
+    status item, and the runtime check drives them. The browser check adds URL
+    rules.
+  - Verified live
+    ([results](keyboard-navigation-spikes.md#phase-4-menus-and-status-items)).
+- **Changed:**
+  - Menus are found through the window list and a hit test, not
+    `kAXMenuOpenedNotification` or an `AXObserver` snapshot. Focus never
+    moves into a menu, and the window list sees every process's menus.
+  - The URL is read synchronously in the focus read, not cached from
+    `AXTitleChanged` (§5.3).
+  - A window at the menu level counts as a menu only when it holds an
+    `AXMenu`.
+  - The status item cache has no launch/terminate observers. It polls every
+    10 s and asks each new app twice (§6.1).
+- **Deferred:**
+  - SpaceHound's own status item gets no hint: AX calls on our own elements
+    are unsafe off the main thread. A presenter callback could add it
+    (Phase 5).
+  - The overlay over status-item and pop-up button menus with the real app on
+    screen. The checks used the recording presenter (Phase 5).
+  - Hinting a menu bar manager's hidden items: they're off screen and drop
+    out.
+
 ### Phase 5: Settings UI, docs, release
 
 - Settings window section (or tabbed window): toggles, hint characters, key
@@ -972,7 +1056,8 @@ spacehound-core/lib/keynav/classify.cpp              focus classification (pure)
 spacehound-core/lib/keynav/focus_tracker.cpp         AX observers, snapshot
 spacehound-core/lib/keynav_hints.cpp                 labels, order, dedup, hint input (pure; built in Phase 3)
 spacehound-core/lib/keynav_hinter.cpp                collection and activation (built in Phase 3)
-spacehound-core/lib/keynav_hint_mode.cpp             hint sessions (built in Phase 3)
+spacehound-core/lib/keynav_hint_mode.cpp             hint sessions, chained hints (Phases 3–4)
+spacehound-core/lib/keynav_status_items.cpp          menu bar extras cache (built in Phase 4)
 spacehound-core/lib/keynav_scroll.cpp                scroll amounts and animator (pure; built in Phase 2)
 spacehound-core/lib/keynav_scroller.cpp              target resolution, delivery (built in Phase 2)
 spacehound-core/lib/keynav/ax_thread.cpp             AX thread + work queue

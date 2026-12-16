@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <spacehound/cf.hpp>
 
@@ -231,6 +232,10 @@ class workspace final {
 
   /// Returns the process id of `NSWorkspace.frontmostApplication`, if any.
   [[nodiscard]] auto frontmost_application_pid() const noexcept -> std::optional<pid_t>;
+
+  /// Returns the process ids of `NSWorkspace.runningApplications`, leaving
+  /// out those whose activation policy is prohibited (background helpers).
+  [[nodiscard]] auto running_application_pids() const -> std::vector<pid_t>;
 
  private:
   explicit workspace(void *object) noexcept : object_(object) {}
