@@ -13,6 +13,8 @@
 #include <string>
 #include <vector>
 
+#include <spacehound/keynav_hints.hpp>
+
 #include "internal/daemon_internal.hpp"
 
 namespace {
@@ -246,6 +248,11 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
       .modifiers = {"option"},
       .enabled = true,
   };
+  document.hotkeys["keynav_hints_new_tab"] = settings::hotkey_setting{
+      .key = "f",
+      .modifiers = {"option", "shift"},
+      .enabled = true,
+  };
 
   const auto disabled = detail::compile_runtime_config(document);
   EXPECT_TRUE(disabled.active_hotkeys.empty());
@@ -254,14 +261,16 @@ TEST(daemon_tests, keynav_hotkeys_compile_only_while_keyboard_navigation_is_enab
 
   document.keyboard_navigation.enabled = true;
   const auto enabled = detail::compile_runtime_config(document);
-  ASSERT_EQ(enabled.active_hotkeys.size(), 3U);
+  ASSERT_EQ(enabled.active_hotkeys.size(), 4U);
   EXPECT_EQ(enabled.active_hotkeys[0].action_id, "keynav_exit_text_field");
   EXPECT_EQ(enabled.active_hotkeys[0].local, detail::local_action::keynav_exit_text_field);
   EXPECT_EQ(enabled.active_hotkeys[0].key_code, kVK_Escape);
-  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_scroll_down);
-  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_J);
-  EXPECT_EQ(enabled.active_hotkeys[2].local, detail::local_action::keynav_toggle);
-  EXPECT_EQ(enabled.active_hotkeys[2].key_code, kVK_ANSI_V);
+  EXPECT_EQ(enabled.active_hotkeys[1].local, detail::local_action::keynav_hints_new_tab);
+  EXPECT_EQ(enabled.active_hotkeys[1].key_code, kVK_ANSI_F);
+  EXPECT_EQ(enabled.active_hotkeys[2].local, detail::local_action::keynav_scroll_down);
+  EXPECT_EQ(enabled.active_hotkeys[2].key_code, kVK_ANSI_J);
+  EXPECT_EQ(enabled.active_hotkeys[3].local, detail::local_action::keynav_toggle);
+  EXPECT_EQ(enabled.active_hotkeys[3].key_code, kVK_ANSI_V);
   EXPECT_TRUE(enabled.keyboard_navigation.enabled);
   EXPECT_EQ(enabled.keyboard_navigation.keys, spacehound::keynav::keymap::defaults());
 }
@@ -273,6 +282,7 @@ TEST(daemon_tests, keynav_settings_compile_bindings_rules_and_policy) {
   source.uncertain_focus = settings::keynav_uncertain_focus::normal;
   source.scroll_step = 90;
   source.smooth_scroll = false;
+  source.hint_characters = "QwErTy";
   source.bindings["scroll_down"] = {"j", "n"};
   source.bindings["scroll_up"] = {"g"};        // prefix of scroll_to_top's gg, declared later
   source.bindings["link_hints"] = {};          // unbound
@@ -290,6 +300,7 @@ TEST(daemon_tests, keynav_settings_compile_bindings_rules_and_policy) {
   EXPECT_EQ(compiled.policy, keynav::uncertain_policy::normal);
   EXPECT_EQ(compiled.scroll_step, 90);
   EXPECT_FALSE(compiled.smooth_scroll);
+  EXPECT_EQ(compiled.hint_characters, U"qwerty");
   EXPECT_EQ(compiled.keys.lookup(U"n").act, keynav::action::scroll_down);
   EXPECT_EQ(compiled.keys.lookup(U"g").act, keynav::action::scroll_up);
   EXPECT_EQ(compiled.keys.lookup(U"gg").kind, keynav::match_kind::none);
@@ -325,4 +336,16 @@ TEST(daemon_tests, key_events_decode_flags_and_characters) {
   EXPECT_EQ(keynav::make_key_event(true, 0, 0, false, u"ab").character, 0U);
 }
 
+TEST(daemon_tests, unusable_hint_characters_fall_back_to_the_default) {
+  namespace keynav = spacehound::keynav;
+  settings::keynav_settings source = settings::default_keynav_settings();
+  source.hint_characters = "aa";
+  std::vector<keynav::rejected_binding> rejected;
+  const auto compiled = keynav::compile_settings(source, &rejected);
+  EXPECT_EQ(compiled.hint_characters, std::u32string{keynav::default_hint_characters});
+  ASSERT_EQ(rejected.size(), 1U);
+  EXPECT_EQ(rejected[0].action_id, "hintCharacters");
+}
+
 }  // namespace
+

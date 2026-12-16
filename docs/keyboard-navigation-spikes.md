@@ -375,17 +375,93 @@ In the native fixture, the phased burst overshot into a rubber-band bounce
 phased for web content and unknown windows, and unphased for native scroll
 areas (§7.2 of the design).
 
+## Phase 3: Link hints
+
+### Native fixture
+
+The `runtime` check passes a recording presenter to the real runtime. It
+learns which label sits on which target, types it, and checks the effect.
+The fixture window now has a button and a checkbox too.
+
+| Check | Result |
+| --- | --- |
+| `f` | 18 labels in 22 ms from key-down (collection 7–12 ms) |
+| Button label | pressed (`AXPress`, ~100 ms: AppKit animates the press before replying) |
+| Text field label | focused, verified; then `j` types |
+| Row label | row selected (`AXSelected`) |
+| Checkbox label | toggled |
+| `x` (no label) | swallowed, hint mode stays |
+| `Esc`, ⌘J, a click | each ends hint mode; ⌘J passes |
+| `f` + label typed before the labels appear | buffered, then applied (labels shown once) |
+| ⌥F from a text field | shows labels |
+
+67 checks pass. Five fail only because a running SpaceHound with Keyboard
+Navigation on sat behind the probe's tap: it swallowed the keys the probe
+correctly passed (insert mode, paused, passthrough rules).
+
+### Browsers
+
+The fixture page, with the probe finding targets by `AXDOMIdentifier`:
+
+| | Safari | Chrome | Firefox |
+| --- | --- | --- | --- |
+| `f` | 24 labels, 22 ms | 57 labels, 21 ms | 89 labels, 32 ms |
+| Collection | 5–18 ms | 5–16 ms | 15–22 ms |
+| Checkbox, `role=button`, iframe link, inner-box link | ✅ | ✅ | ✅ |
+| `tabindex=0` div, `contenteditable` | ✅ | ✅ | ❌ not returned by its predicate |
+| Hidden inner link, off-screen link | no label ✅ | no label ✅ | no label ✅ |
+| Input label | focused (`AXFocused`) | focused (click) | focused (click) |
+| Link label (`f`) | followed (`AXPress`) | followed (click) | followed (`AXPress`) |
+| Link label (`F`) | ⌘-click, page stays (tabs not countable) | new tab, page stays | new tab, page stays |
+
+- **Chrome's `AXPress` on a web link returns success and does nothing.**
+  Chrome advertises no actions in web content, so web elements are pressed
+  only when they advertise `AXPress`; Safari and Firefox do, and follow it.
+- Setting `AXFocused` on a web input didn't stick in Chrome or Firefox; the
+  click fallback focused it.
+- Safari draws its tab bar as web content (`AXTabGroup` › groups › scroll area
+  › `AXWebArea`), so its tabs can't be counted through accessibility.
+
+### On screen
+
+Seen in Safari with the dev app. AppKit resets the `geometryFlipped` of a
+layer-backed view's own layer, so the overlay keeps its labels in a flipped
+sublayer of its own. Without that, every label was mirrored vertically
+about the screen.
+
+Two targets nested inside another stacked their labels: Safari's inner
+editor group in a `<textarea>` and Chrome's `<select>` menu item. Parts of
+text inputs and pop-up buttons are now dropped. Small buttons inside
+Firefox's vertical tabs keep their labels, since they're separate controls.
+
+### Native apps
+
+The `collect` command runs the real collector on an app's raised window
+without activating anything (median of 3):
+
+| App | Targets | Nodes | ms |
+| --- | --- | --- | --- |
+| Finder (list view) | 60: 27 buttons, 32 rows, search | 307 | 21 |
+| Keychain Access | 23 | 81 | 15 |
+| Preview | 18 | 219 | 13 |
+| TextEdit | 1 (the text) | 12 | 4 |
+| kitty | 1 (the text) | 7 | 2 |
+
+Finder's name cells (`AXTextField` inside rows) get no hints of their own, as
+designed. The Phase 0 walker found 88 targets there, 20 of them those cells.
+With Finder's desktop focused there are no targets, and `f` shows "No hints".
+
 ## Still to verify (moved into later phases)
 
 | Item | Phase |
 | --- | --- |
 | Fast swipe on the input-thread tap (needs a real trackpad). Hotkey matching there is verified by the keynav hotkeys | 5 |
-| System-wide focus in Raycast and the Save panel (Spotlight passes) | 3 |
+| System-wide focus in Raycast and the Save panel (Spotlight passes) | 5 |
 | Non-US and non-Latin layouts through `CGEventKeyboardGetUnicodeString` (needs another input source selected) | 5 |
 | Scrolling in Electron (Obsidian, VS Code) and terminals at the window or web-area centre, with the real app | 5 |
-| SpaceHound's own non-activating panels with key focus (the system-wide read itself may run in-process) | 3 |
+| SpaceHound's own non-activating panels with key focus (the system-wide read itself may run in-process). The hint overlay never takes key focus | 5 |
 | A nested scroll box under the target's centre takes the scroll (Chrome, Phase 0); pick another point | 6 |
-| `AXPress` on Chrome web links that advertise no action; ⌘-click for `F` | 3 |
-| Obsidian's focusable `AXGroup`s as hint targets (visual check) | 3 |
-| Real heavy sites (the fixture is synthetic); multiple displays | 3 |
+| Hints in Electron with the real app (Obsidian wouldn't come forward on this Space); Obsidian's focusable `AXGroup`s as targets (visual check) | 5 |
+| Real heavy sites (the fixture is synthetic); hints across multiple displays | 5 |
+| Firefox `tabindex` elements and `contenteditable` regions (not in its predicate results) | 6 |
 | Overlays on status-item and pop-up button menus | 4 |

@@ -192,4 +192,9 @@ auto active_space_did_change_notification() noexcept -> cf::string_view {
       NSWorkspaceActiveSpaceDidChangeNotification)};
 }
 
+auto did_activate_application_notification() noexcept -> cf::string_view {
+  return cf::string_view{reinterpret_cast<CFStringRef>(
+      NSWorkspaceDidActivateApplicationNotification)};
+}
+
 }  // namespace spacehound::ns

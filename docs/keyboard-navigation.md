@@ -115,9 +115,10 @@ Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
 2. Typing narrows the visible labels. Already-typed characters are dimmed and
    labels that no longer match disappear. `Backspace` removes the last
    character. When exactly one label matches, it is activated immediately.
-3. `Esc`, a mouse click anywhere, switching apps or Spaces, or a focus change
-   cancels hint mode. A SpaceHound modifier hotkey cancels hint mode and then
-   runs.
+3. `Esc`, a mouse click anywhere, or switching apps or Spaces cancels hint
+   mode. So does any chord with ⌘ or ⌃, which then passes through (⌘Tab
+   still switches apps). A SpaceHound modifier hotkey cancels hint mode and
+   then runs. Other keys that start no label are swallowed and ignored.
 4. Keys typed **while targets are still being collected** are buffered and
    applied once the labels appear. Typing `f` `s` `a` quickly works even on a
    slow page.
@@ -129,7 +130,7 @@ Candidates for later phases (§8, Phase 6): `gi` (focus first text input),
 
 | Element | `f` | `F` |
 | --- | --- | --- |
-| Link (`AXLink`) | Press it, which opens in place | **⌘-click**, which opens in a new background tab in every major browser. `newTabInBackground: false` uses ⌘⇧-click (foreground tab) |
+| Link (`AXLink`) | Press it, which opens in place. In web content only when the link advertises `AXPress` (Safari, Firefox); otherwise click it (Chrome, whose `AXPress` reports success and does nothing) | **⌘-click**, which opens in a new background tab in every major browser. `newTabInBackground: false` uses ⌘⇧-click (foreground tab) |
 | Text field / text area / search field / combo box / web input / contenteditable | **Focus it**, which puts the app in auto-insert mode so you can start typing | Same as `f` |
 | Button, checkbox, radio button, tab, disclosure triangle | Press | Same as `f` |
 | Pop-up button, menu button | Press, which opens its menu, then **automatically re-enters hint mode on that menu** | Same as `f` |
@@ -373,7 +374,7 @@ Three principles drive the design:
 
 | Thread | Owns | Notes |
 | --- | --- | --- |
-| **Input thread** (new, `QOS_CLASS_USER_INTERACTIVE`, own `CFRunLoop`) | The active event tap (`keyDown`, `keyUp`, `flagsChanged`, gesture) and a separate **listen-only** tap for `leftMouseDown`/`rightMouseDown`/`otherMouseDown`/`scrollWheel` | Moving the tap off main also protects existing hotkeys from main-thread hiccups (Settings window, AppKit layout) |
+| **Input thread** (new, `QOS_CLASS_USER_INTERACTIVE`, own `CFRunLoop`) | The active event tap (`keyDown`, `keyUp`, gesture, and since Phase 3 `leftMouseDown`/`rightMouseDown`/`otherMouseDown`, which always pass and only end hint mode) | Moving the tap off main also protects existing hotkeys from main-thread hiccups (Settings window, AppKit layout) |
 | **AX thread** (new, own `CFRunLoop`) | `AXObserver` run loop sources, focus classification, hint collection, AX actions | All AX IPC happens here, with per-app messaging timeouts. *Built so far as a serial dispatch queue (`com.jjkr.spacehound.keyboard-navigation`): focus reads, leaving text fields, and scroll target resolution* |
 | **Scroll queue** (serial dispatch queue, user-interactive) | The scroll animator and its 120 Hz timer; posts the scroll events | Separate from AX work, so a slow app never stutters an animation *(Phase 2)* |
 | **Main thread** | Overlay windows, HUD, settings, existing `control::` actions | Unchanged for existing hotkeys: they still `dispatch::to_main` |
@@ -857,6 +858,52 @@ Status:
 - Chromium/Electron `AXManualAccessibility`
 - Hotkeys `keynav_hints`, `keynav_hints_new_tab`
 
+Status: ✅ done.
+
+- **Done:**
+  - `keynav_hints.{hpp,cpp}` (pure, 8 new tests): Vimium's labels, reading
+    order, dedup, and `hint_input`, the hint-mode key state machine with
+    buffering during collection.
+  - `keynav_hinter.{hpp,cpp}`: collection (batched BFS, clip pruning,
+    visible rows, the search predicate for web areas, budgets) and
+    activation, on the AX queue.
+  - `keynav_hint_mode.{hpp,cpp}`: one session from `f` to activation or
+    cancel, ordering keys, collection and presenter calls under one mutex.
+  - `daemon::hint_presenter` and `SHHintOverlayController`: per-screen
+    non-activating panels, Vimium's yellow labels, a "No hints" message.
+  - Cancellation on `Esc`, ⌘/⌃ chords, mouse-down (added to the tap's mask),
+    app activation (`NSWorkspaceDidActivateApplicationNotification`), Space
+    changes, and any SpaceHound hotkey.
+  - Hotkeys `keynav_hints` (⌥F) and `keynav_hints_new_tab` (⌥⇧F), on by
+    default while Keyboard Navigation is enabled.
+  - Verified live
+    ([results](keyboard-navigation-spikes.md#phase-3-link-hints)).
+- **Changed:**
+  - Web content is pressed only when it advertises `AXPress`, and clicked
+    otherwise (§2.4).
+  - Inside a table only the visible rows and the header are walked:
+    `AXChildren` of a table lists every row. Visible children of an
+    `AXList` are hinted as items, like rows.
+  - Window controls (close, minimize, zoom, full screen) get no hints.
+  - Targets inside a text input or a pop-up button get no hints of their own
+    (Safari's inner editor group in a `<textarea>`, Chrome's `<select>` menu
+    items), so the labels don't stack.
+  - `AXManualAccessibility` is tried once per app at its first collection,
+    with no bundle detection. Apps that don't support it refuse it at once.
+    When it is accepted, that first collection waits 300 ms for the tree.
+  - The mouse-down events ride on the active tap (always passed) instead of
+    a second, listen-only tap.
+- **Deferred:**
+  - The typed-characters HUD (§2.9) goes to Phase 5 with the other mode
+    indicators. The dimmed prefix on the labels shows what was typed.
+  - Native elements of other roles that advertise `AXPress` (§6.2). Checking
+    actions costs one call per node, so this waits for a cheap signal
+    (Phase 6).
+  - Firefox `tabindex` elements and `contenteditable` regions: its search
+    predicate does not return them. A walk would find them, at Firefox's
+    walk cost (Phase 6).
+  - URL rules, chained hints, and menus stay in Phase 4 as planned.
+
 ### Phase 4: Menus and status items
 
 - Menu mode (`j`/`k` → arrows, `f` on menu items)
@@ -895,9 +942,9 @@ spacehound-core/lib/keynav/keymap.cpp                bindings, prefix trie, vali
 spacehound-core/lib/keynav/app_rules.cpp             built-ins + user rules (pure)
 spacehound-core/lib/keynav/classify.cpp              focus classification (pure)
 spacehound-core/lib/keynav/focus_tracker.cpp         AX observers, snapshot
-spacehound-core/lib/keynav/hint_collector.cpp        AX traversal
-spacehound-core/lib/keynav/hint_labels.cpp           label generation (pure)
-spacehound-core/lib/keynav/actions.cpp               press/focus/click/⌘-click, cursor restore
+spacehound-core/lib/keynav_hints.cpp                 labels, order, dedup, hint input (pure; built in Phase 3)
+spacehound-core/lib/keynav_hinter.cpp                collection and activation (built in Phase 3)
+spacehound-core/lib/keynav_hint_mode.cpp             hint sessions (built in Phase 3)
 spacehound-core/lib/keynav_scroll.cpp                scroll amounts and animator (pure; built in Phase 2)
 spacehound-core/lib/keynav_scroller.cpp              target resolution, delivery (built in Phase 2)
 spacehound-core/lib/keynav/ax_thread.cpp             AX thread + work queue

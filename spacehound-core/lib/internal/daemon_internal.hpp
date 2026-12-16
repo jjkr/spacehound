@@ -32,6 +32,8 @@ enum class local_action {
   keynav_exit_text_field,
   keynav_scroll_down,
   keynav_scroll_up,
+  keynav_hints,
+  keynav_hints_new_tab,
 };
 
 struct compiled_hotkey final {

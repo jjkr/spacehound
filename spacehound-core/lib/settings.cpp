@@ -70,6 +70,8 @@ constexpr known_hotkey_default known_hotkey_defaults[] = {
     {"keynav_exit_text_field", "escape", {"option"}, false},
     {"keynav_scroll_down", "j", {"option"}, true},
     {"keynav_scroll_up", "k", {"option"}, true},
+    {"keynav_hints", "f", {"option"}, true},
+    {"keynav_hints_new_tab", "f", {"option", "shift"}, true},
 };
 
 auto make_error(error_code code, const std::filesystem::path &path, std::string message)

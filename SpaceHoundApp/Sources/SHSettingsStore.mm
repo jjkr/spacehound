@@ -57,6 +57,8 @@ constexpr known_hotkey_metadata known_hotkeys[] = {
     {"keynav_exit_text_field", "Keyboard Navigation", "Leave Text Field"},
     {"keynav_scroll_down", "Keyboard Navigation", "Scroll Down (Any App)"},
     {"keynav_scroll_up", "Keyboard Navigation", "Scroll Up (Any App)"},
+    {"keynav_hints", "Keyboard Navigation", "Show Link Hints"},
+    {"keynav_hints_new_tab", "Keyboard Navigation", "Show Link Hints (New Tab)"},
 };
 
 auto make_error(NSInteger code, NSString *description) -> NSError * {

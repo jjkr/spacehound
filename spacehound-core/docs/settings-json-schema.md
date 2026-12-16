@@ -343,6 +343,8 @@ These are the stable v1 action ids.
 - `keynav_exit_text_field`: leave the focused text field so normal-mode keys work again
 - `keynav_scroll_down`, `keynav_scroll_up`: scroll in any app, including terminals and other
   passthrough apps and while typing in a text field; hold to scroll continuously
+- `keynav_hints`, `keynav_hints_new_tab`: show link hints in any app and mode (as `f` and `F`
+  do in normal mode)
 
 ## Default Values
 
@@ -387,7 +389,9 @@ The canonical default document is:
     "keynav_toggle": { "key": "v", "modifiers": ["option"], "enabled": true },
     "keynav_exit_text_field": { "key": "escape", "modifiers": ["option"], "enabled": false },
     "keynav_scroll_down": { "key": "j", "modifiers": ["option"], "enabled": true },
-    "keynav_scroll_up": { "key": "k", "modifiers": ["option"], "enabled": true }
+    "keynav_scroll_up": { "key": "k", "modifiers": ["option"], "enabled": true },
+    "keynav_hints": { "key": "f", "modifiers": ["option"], "enabled": true },
+    "keynav_hints_new_tab": { "key": "f", "modifiers": ["option", "shift"], "enabled": true }
   },
   "fastSwipe": true,
   "workspaceTargetsFocusedDisplay": true,

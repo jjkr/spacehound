@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -43,9 +44,32 @@ struct observer final {
   [[nodiscard]] auto operator==(const observer &) const -> bool = default;
 };
 
+// A link hint to draw: the target's visible frame in global top-left-origin
+// coordinates (accessibility's), and its label (UTF-8, lowercase).
+struct hint_view final {
+  double x = 0.0;
+  double y = 0.0;
+  double width = 0.0;
+  double height = 0.0;
+  std::string label;
+};
+
+// Draws Keyboard Navigation's link hints. Called from any thread, in order;
+// the app hops to its main thread. Unset members are skipped.
+struct hint_presenter final {
+  void (*show_hints)(const hint_view *hints, std::size_t count, void *context) = nullptr;
+  // Dims the typed prefix (UTF-8) and hides labels that no longer match.
+  void (*filter_hints)(const char *typed, void *context) = nullptr;
+  void (*hide_hints)(void *context) = nullptr;
+  // A brief message (e.g. "No hints") near a frame, top-left-origin coordinates.
+  void (*show_message)(const char *text, double x, double y, double width, double height, void *context) = nullptr;
+  void *context = nullptr;
+};
+
 struct options final {
   std::optional<std::filesystem::path> settings_path_override;
   observer observer{};
+  hint_presenter hint_presenter{};
 };
 
 class runtime final {

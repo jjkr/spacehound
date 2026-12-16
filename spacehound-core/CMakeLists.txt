@@ -137,6 +137,9 @@ set(SPACEHOUND_SOURCES
   lib/keynav_runtime.cpp
   lib/keynav_scroll.cpp
   lib/keynav_scroller.cpp
+  lib/keynav_hints.cpp
+  lib/keynav_hinter.cpp
+  lib/keynav_hint_mode.cpp
   lib/settings.cpp
   lib/version.cpp
 )

@@ -30,6 +30,8 @@
 
 #include <spacehound/daemon.hpp>
 
+#include "../../lib/internal/keynav_hinter.hpp"
+
 // 200 rows, so the fixture's table can scroll.
 @interface KNRows : NSObject <NSTableViewDataSource>
 @end
@@ -40,6 +42,19 @@
 }
 - (id)tableView:(NSTableView *)tableView objectValueForTableColumn:(NSTableColumn *)column row:(NSInteger)row {
   return [NSString stringWithFormat:@"Row %ld", static_cast<long>(row)];
+}
+@end
+
+// The fixture's button counts its presses in its title.
+@interface KNCounter : NSObject
+@property(nonatomic) int presses;
+- (void)pressed:(NSButton *)sender;
+@end
+
+@implementation KNCounter
+- (void)pressed:(NSButton *)sender {
+  self.presses += 1;
+  sender.title = [NSString stringWithFormat:@"Pressed %d", self.presses];
 }
 @end
 
@@ -198,7 +213,9 @@ auto write_settings(const std::string &path, const std::string &app_rules) -> bo
   file << "    \"keynav_toggle\": {\"key\": \"v\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_exit_text_field\": {\"key\": \"escape\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
           "    \"keynav_scroll_down\": {\"key\": \"j\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
-          "    \"keynav_scroll_up\": {\"key\": \"k\", \"modifiers\": [\"option\"], \"enabled\": true}\n"
+          "    \"keynav_scroll_up\": {\"key\": \"k\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
+          "    \"keynav_hints\": {\"key\": \"f\", \"modifiers\": [\"option\"], \"enabled\": true},\n"
+          "    \"keynav_hints_new_tab\": {\"key\": \"f\", \"modifiers\": [\"option\", \"shift\"], \"enabled\": true}\n"
           "  },\n"
           "  \"keyboardNavigation\": {\"enabled\": true, \"appRules\": ["
        << app_rules << "]}\n}\n";
@@ -264,6 +281,117 @@ auto describe(double before, double after) -> std::string {
   char text[64];
   std::snprintf(text, sizeof text, "%.0f -> %.0f px", before, after);
   return text;
+}
+
+// --- link hints: a presenter that records what the runtime would draw -----
+
+struct hint_record final {
+  std::mutex mutex;
+  std::vector<spacehound::daemon::hint_view> views;
+  int shows = 0;
+  int hides = 0;
+  int messages = 0;
+  std::string typed;
+};
+
+hint_record g_hints;
+
+auto recording_presenter() -> spacehound::daemon::hint_presenter {
+  spacehound::daemon::hint_presenter presenter;
+  presenter.show_hints = [](const spacehound::daemon::hint_view *views, std::size_t count, void *) {
+    const std::lock_guard lock{g_hints.mutex};
+    g_hints.views.assign(views, views + count);
+    ++g_hints.shows;
+    g_hints.typed.clear();
+  };
+  presenter.filter_hints = [](const char *typed, void *) {
+    const std::lock_guard lock{g_hints.mutex};
+    g_hints.typed = typed;
+  };
+  presenter.hide_hints = [](void *) {
+    const std::lock_guard lock{g_hints.mutex};
+    ++g_hints.hides;
+  };
+  presenter.show_message = [](const char *, double, double, double, double, void *) {
+    const std::lock_guard lock{g_hints.mutex};
+    ++g_hints.messages;
+  };
+  return presenter;
+}
+
+struct hint_counts final {
+  int shows = 0;
+  int hides = 0;
+  int messages = 0;
+  std::size_t labels = 0;
+};
+
+auto hint_counts_now() -> hint_counts {
+  const std::lock_guard lock{g_hints.mutex};
+  return {g_hints.shows, g_hints.hides, g_hints.messages, g_hints.views.size()};
+}
+
+// The label drawn on the target whose frame contains `frame`'s centre (the
+// smallest such target).
+auto label_for(CGRect frame) -> std::string {
+  const CGPoint center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+  const std::lock_guard lock{g_hints.mutex};
+  std::string best;
+  double best_area = 0;
+  for (const auto &view : g_hints.views) {
+    const CGRect rect = CGRectMake(view.x, view.y, view.width, view.height);
+    if (CGRectContainsPoint(rect, center) && (best.empty() || view.width * view.height < best_area)) {
+      best = view.label;
+      best_area = view.width * view.height;
+    }
+  }
+  return best;
+}
+
+auto key_code_for(char character) -> CGKeyCode {
+  switch (character) {
+    case 'a': return kVK_ANSI_A;
+    case 's': return kVK_ANSI_S;
+    case 'd': return kVK_ANSI_D;
+    case 'f': return kVK_ANSI_F;
+    case 'g': return kVK_ANSI_G;
+    case 'h': return kVK_ANSI_H;
+    case 'j': return kVK_ANSI_J;
+    case 'k': return kVK_ANSI_K;
+    case 'l': return kVK_ANSI_L;
+    case 'e': return kVK_ANSI_E;
+    case 'w': return kVK_ANSI_W;
+    case 'c': return kVK_ANSI_C;
+    case 'm': return kVK_ANSI_M;
+    case 'p': return kVK_ANSI_P;
+    case 'x': return kVK_ANSI_X;
+    default: return kVK_ANSI_Q;
+  }
+}
+
+// Presses `code` and waits for the hints to show; returns how long that took
+// (ms), or -1 if nothing showed.
+auto show_hints(CGKeyCode code = kVK_ANSI_F, CGEventFlags flags = 0, char16_t typed = 0) -> double {
+  const int before = hint_counts_now().shows + hint_counts_now().messages;
+  const auto start = std::chrono::steady_clock::now();
+  post_modifiers(flags, true);
+  post(code, true, flags, typed);
+  post(code, false, flags, typed);
+  post_modifiers(flags, false);
+  for (int i = 0; i < 300; ++i) {
+    pump(0.01);
+    const auto now = hint_counts_now();
+    if (now.shows + now.messages > before) {
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    }
+  }
+  return -1;
+}
+
+void type_label(const std::string &label) {
+  for (const char character : label) {
+    press(key_code_for(character));
+  }
 }
 
 // --- the fixture: a separate process, so focus reads cross processes as
@@ -332,13 +460,22 @@ auto keynav_fixture_window(double seconds) -> int {
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
   [NSApp finishLaunching];
-  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(300, 300, 360, 220)
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(300, 300, 360, 260)
                                                  styleMask:NSWindowStyleMaskTitled
                                                    backing:NSBackingStoreBuffered
                                                      defer:NO];
   window.title = @"KN fixture";
-  NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 180, 340, 24)];
+  NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(10, 225, 340, 24)];
   field.identifier = @"kn-field";
+  static KNCounter *counter = [[KNCounter alloc] init];
+  NSButton *button = [NSButton buttonWithTitle:@"Press me" target:counter action:@selector(pressed:)];
+  button.frame = NSMakeRect(10, 185, 150, 30);
+  button.identifier = @"kn-button";
+  [window.contentView addSubview:button];
+  NSButton *check = [NSButton checkboxWithTitle:@"Check" target:nil action:nil];
+  check.frame = NSMakeRect(185, 190, 150, 20);
+  check.identifier = @"kn-check";
+  [window.contentView addSubview:check];
   [window.contentView addSubview:field];
   // Two tables: one without a scroller (gg/G must scroll by events) and one
   // with a scroller whose value can be set.
@@ -391,7 +528,8 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
     return 1;
   }
   spacehound::daemon::runtime runtime;
-  if (auto started = runtime.start({.settings_path_override = settings_path}); !started) {
+  if (auto started = runtime.start({.settings_path_override = settings_path, .hint_presenter = recording_presenter()});
+      !started) {
     std::printf("runtime start failed: %s\n", started.error().message.c_str());
     return 1;
   }
@@ -544,6 +682,138 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
   const double after_option_k = offset(table) + (table_bar ? offset(table_bar) : 0);
   check("field: option-k scrolled back", after_option_k < after_option_j, describe(after_option_j, after_option_k));
 
+  // Link hints: the recorded labels tell us which to type.
+  {
+    auto title_of = [](AXUIElementRef element) {
+      CFTypeRef value = nullptr;
+      std::string title;
+      if (AXUIElementCopyAttributeValue(element, kAXTitleAttribute, &value) == kAXErrorSuccess) {
+        title = [(__bridge NSString *)value UTF8String] ?: "";
+        CFRelease(value);
+      }
+      return title;
+    };
+    auto is_selected = [](AXUIElementRef element) {
+      CFTypeRef value = nullptr;
+      bool selected = false;
+      if (AXUIElementCopyAttributeValue(element, kAXSelectedAttribute, &value) == kAXErrorSuccess) {
+        selected = value == kCFBooleanTrue;
+        CFRelease(value);
+      }
+      return selected;
+    };
+    AXUIElementRef button = find_by_identifier(app, @"kn-button");
+    AXUIElementRef checkbox = find_by_identifier(app, @"kn-check");
+    focus(table);
+    const double shown_ms = show_hints();
+    const auto counts = hint_counts_now();
+    check("hints: f shows labels", shown_ms >= 0 && counts.labels >= 5,
+          std::to_string(counts.labels) + " labels in " + std::to_string(static_cast<int>(shown_ms)) + " ms");
+    const std::string button_label = button ? label_for(copy_frame(button)) : "";
+    check("hints: the button has a label", !button_label.empty(), "");
+    type_label(button_label);
+    pump(0.4);
+    check("hints: typing its label pressed the button", button && title_of(button) == "Pressed 1",
+          button ? title_of(button) : "no button");
+    check("hints: hint mode ended", hint_counts_now().hides > counts.hides, "");
+    expect("hints: then j scrolls again (swallowed)", press(kVK_ANSI_J), false);
+
+    show_hints();
+    type_label(label_for(copy_frame(field)));
+    pump(0.4);
+    check("hints: a text field's label focuses it", focused_identifier(app) == "kn-field", focused_identifier(app));
+    expect("hints: then j types (passes)", press(kVK_ANSI_J), true);
+
+    focus(table);
+    CFTypeRef rows_value = nullptr;
+    AXUIElementCopyAttributeValue(table, kAXVisibleRowsAttribute, &rows_value);
+    AXUIElementRef row = nullptr;
+    if (rows_value != nullptr && CFArrayGetCount(static_cast<CFArrayRef>(rows_value)) > 2) {
+      row = static_cast<AXUIElementRef>(CFRetain(CFArrayGetValueAtIndex(static_cast<CFArrayRef>(rows_value), 2)));
+    }
+    if (rows_value) CFRelease(rows_value);
+    show_hints();
+    const std::string row_label = row ? label_for(copy_frame(row)) : "";
+    type_label(row_label);
+    pump(0.4);
+    check("hints: a row's label selects the row", row && is_selected(row), row_label.empty() ? "no label" : "");
+
+    focus(table);
+    show_hints();
+    type_label(label_for(copy_frame(checkbox)));
+    pump(0.4);
+    CFTypeRef check_value = nullptr;
+    long checked = -1;
+    if (checkbox && AXUIElementCopyAttributeValue(checkbox, kAXValueAttribute, &check_value) == kAXErrorSuccess) {
+      CFNumberGetValue(static_cast<CFNumberRef>(check_value), kCFNumberLongType, &checked);
+      CFRelease(check_value);
+    }
+    check("hints: a checkbox's label toggles it", checked == 1, "value=" + std::to_string(checked));
+
+    focus(table);
+    const int hides_before = hint_counts_now().hides;
+    show_hints();
+    expect("hints: x (not a label) is swallowed", press(kVK_ANSI_X), false);
+    check("hints: and hint mode stays", hint_counts_now().hides == hides_before, "");
+    expect("hints: esc cancels (swallowed)", press(kVK_Escape), false);
+    check("hints: esc hid the labels", hint_counts_now().hides == hides_before + 1, "");
+    expect("hints: then j scrolls (swallowed)", press(kVK_ANSI_J), false);
+
+    // Typed before the labels appear: buffered, then applied.
+    focus(table);
+    {
+      const auto before = hint_counts_now();
+      post(kVK_ANSI_F, true, 0, 0);
+      post(kVK_ANSI_F, false, 0, 0);
+      for (const char character : button_label) {
+        post(key_code_for(character), true, 0, 0);
+        post(key_code_for(character), false, 0, 0);
+      }
+      pump(1.0);
+      check("hints: a label typed during collection is applied", button && title_of(button) == "Pressed 2",
+            button ? title_of(button) : "");
+      check("hints: (labels were shown once)", hint_counts_now().shows == before.shows + 1, "");
+    }
+
+    // A chord ends hint mode and passes.
+    focus(table);
+    show_hints();
+    const int hides_chord = hint_counts_now().hides;
+    expect("hints: cmd-j ends hint mode and passes", press(kVK_ANSI_J, kCGEventFlagMaskCommand), true);
+    check("hints: cmd-j hid the labels", hint_counts_now().hides == hides_chord + 1, "");
+
+    // A click ends hint mode.
+    show_hints();
+    const int hides_click = hint_counts_now().hides;
+    {
+      CGRect window_frame = CGRectNull;
+      CFTypeRef window = nullptr;
+      if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window) == kAXErrorSuccess) {
+        window_frame = copy_frame(static_cast<AXUIElementRef>(window));
+        CFRelease(window);
+      }
+      // The window's empty strip between the button and the tables.
+      const CGPoint spot = CGPointMake(CGRectGetMaxX(window_frame) - 20, CGRectGetMaxY(window_frame) - 176);
+      for (CGEventType type : {kCGEventLeftMouseDown, kCGEventLeftMouseUp}) {
+        CGEventRef click = CGEventCreateMouseEvent(g_source, type, spot, kCGMouseButtonLeft);
+        CGEventPost(kCGHIDEventTap, click);
+        CFRelease(click);
+      }
+      pump(0.3);
+    }
+    check("hints: a click hid the labels", hint_counts_now().hides == hides_click + 1, "");
+
+    // From a text field (insert mode), the hotkey.
+    focus(field);
+    const double hotkey_ms = show_hints(kVK_ANSI_F, kCGEventFlagMaskAlternate);
+    check("hints: option-f shows labels from a text field", hotkey_ms >= 0, "");
+    expect("hints: esc cancels", press(kVK_Escape), false);
+
+    if (row) CFRelease(row);
+    if (button) CFRelease(button);
+    if (checkbox) CFRelease(checkbox);
+  }
+
   // App rules.
   write_settings(settings_path,
                  "{\"match\": \"com.jjkr.spacehound.keynav-probe\", \"mode\": \"passthrough\"}");
@@ -624,6 +894,141 @@ auto read_page(pid_t pid) -> page_state {
   return state;
 }
 
+// The fixture page element with this DOM id, in the app's focused window.
+auto find_dom(pid_t pid, NSString *dom_id) -> AXUIElementRef {
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  CFTypeRef window = nullptr;
+  AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window);
+  CFRelease(app);
+  if (window == nullptr) {
+    return nullptr;
+  }
+  std::vector<AXUIElementRef> queue{static_cast<AXUIElementRef>(window)};
+  AXUIElementRef found = nullptr;
+  for (std::size_t index = 0; index < queue.size() && index < 4000 && found == nullptr; ++index) {
+    CFTypeRef value = nullptr;
+    if (AXUIElementCopyAttributeValue(queue[index], CFSTR("AXDOMIdentifier"), &value) == kAXErrorSuccess) {
+      if (CFGetTypeID(value) == CFStringGetTypeID() && [(__bridge NSString *)value isEqualToString:dom_id]) {
+        found = static_cast<AXUIElementRef>(CFRetain(queue[index]));
+      }
+      CFRelease(value);
+    }
+    CFTypeRef children = nullptr;
+    if (AXUIElementCopyAttributeValue(queue[index], kAXChildrenAttribute, &children) == kAXErrorSuccess) {
+      for (CFIndex child = 0; child < CFArrayGetCount(static_cast<CFArrayRef>(children)); ++child) {
+        queue.push_back(static_cast<AXUIElementRef>(CFRetain(CFArrayGetValueAtIndex(static_cast<CFArrayRef>(children), child))));
+      }
+      CFRelease(children);
+    }
+  }
+  for (auto element : queue) {
+    CFRelease(element);
+  }
+  return found;
+}
+
+bool g_tab_debug = false;
+
+// Tabs in the app's focused window: the children of its first tab group
+// (outside web content). -1 without one.
+auto count_tabs(pid_t pid) -> long {
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  CFTypeRef window = nullptr;
+  AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window);
+  CFRelease(app);
+  if (window == nullptr) {
+    return -1;
+  }
+  std::vector<std::pair<AXUIElementRef, int>> queue{{static_cast<AXUIElementRef>(window), 0}};
+  long tabs = -1;
+  for (std::size_t index = 0; index < queue.size() && index < 3000 && tabs < 0; ++index) {
+    auto [element, depth] = queue[index];
+    CFTypeRef role = nullptr;
+    AXUIElementCopyAttributeValue(element, kAXRoleAttribute, &role);
+    const std::string role_name = role ? [(__bridge NSString *)role UTF8String] : "";
+    if (role) CFRelease(role);
+    if (role_name == "AXWebArea") {
+      continue;
+    }
+    CFTypeRef children = nullptr;
+    if (AXUIElementCopyAttributeValue(element, kAXChildrenAttribute, &children) != kAXErrorSuccess) {
+      continue;
+    }
+    const auto list = static_cast<CFArrayRef>(children);
+    if (role_name == "AXTabGroup") {
+      // Tabs are radio buttons (or tab buttons), possibly inside a group.
+      tabs = 0;
+      std::vector<std::pair<AXUIElementRef, int>> inner;
+      for (CFIndex child = 0; child < CFArrayGetCount(list); ++child) {
+        inner.emplace_back(static_cast<AXUIElementRef>(CFRetain(CFArrayGetValueAtIndex(list, child))), 0);
+      }
+      for (std::size_t at = 0; at < inner.size(); ++at) {
+        auto [item, level] = inner[at];
+        CFTypeRef child_role = nullptr;
+        CFTypeRef child_subrole = nullptr;
+        AXUIElementCopyAttributeValue(item, kAXRoleAttribute, &child_role);
+        AXUIElementCopyAttributeValue(item, kAXSubroleAttribute, &child_subrole);
+        const bool tab = (child_role && [(__bridge NSString *)child_role isEqualToString:@"AXRadioButton"]) ||
+                         (child_subrole && [(__bridge NSString *)child_subrole isEqualToString:@"AXTabButton"]);
+        if (g_tab_debug) {
+          std::printf("       tab-group item level=%d role=%s subrole=%s\n", level,
+                      child_role ? [(__bridge NSString *)child_role UTF8String] : "-",
+                      child_subrole ? [(__bridge NSString *)child_subrole UTF8String] : "-");
+        }
+        tabs += tab ? 1 : 0;
+        const bool group = child_role && ([(__bridge NSString *)child_role isEqualToString:@"AXGroup"] ||
+                                          [(__bridge NSString *)child_role isEqualToString:@"AXScrollArea"]);
+        if (child_role) CFRelease(child_role);
+        if (child_subrole) CFRelease(child_subrole);
+        CFTypeRef grandchildren = nullptr;
+        if (!tab && group && level < 5 &&
+            AXUIElementCopyAttributeValue(item, kAXChildrenAttribute, &grandchildren) == kAXErrorSuccess) {
+          for (CFIndex child = 0; child < CFArrayGetCount(static_cast<CFArrayRef>(grandchildren)); ++child) {
+            inner.emplace_back(static_cast<AXUIElementRef>(CFRetain(CFArrayGetValueAtIndex(
+                                   static_cast<CFArrayRef>(grandchildren), child))),
+                               level + 1);
+          }
+          CFRelease(grandchildren);
+        }
+      }
+      for (auto &[item, level] : inner) {
+        CFRelease(item);
+      }
+    } else if (depth < 10) {
+      for (CFIndex child = 0; child < CFArrayGetCount(list); ++child) {
+        queue.emplace_back(static_cast<AXUIElementRef>(CFRetain(CFArrayGetValueAtIndex(list, child))), depth + 1);
+      }
+    }
+    CFRelease(children);
+  }
+  for (auto &[element, depth] : queue) {
+    CFRelease(element);
+  }
+  return tabs;
+}
+
+auto page_focus(pid_t pid) -> std::string {
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  CFTypeRef window = nullptr;
+  std::string focus;
+  if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window) == kAXErrorSuccess) {
+    CFTypeRef title = nullptr;
+    if (AXUIElementCopyAttributeValue(static_cast<AXUIElementRef>(window), kAXTitleAttribute, &title) == kAXErrorSuccess) {
+      NSString *text = (__bridge NSString *)title;
+      const NSRange at = [text rangeOfString:@" F="];
+      if (at.location != NSNotFound) {
+        focus = [[text substringFromIndex:at.location + 3] UTF8String] ?: "";
+        const auto end = focus.find_first_of(" \u2014");
+        focus = focus.substr(0, focus.find(' '));
+      }
+      CFRelease(title);
+    }
+    CFRelease(window);
+  }
+  CFRelease(app);
+  return focus;
+}
+
 }  // namespace
 
 auto keynav_browser_check(const std::string &settings_path, const std::string &url,
@@ -640,7 +1045,8 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
     return 1;
   }
   spacehound::daemon::runtime runtime;
-  if (auto started = runtime.start({.settings_path_override = settings_path}); !started) {
+  if (auto started = runtime.start({.settings_path_override = settings_path, .hint_presenter = recording_presenter()});
+      !started) {
     std::printf("runtime start failed: %s\n", started.error().message.c_str());
     return 1;
   }
@@ -713,6 +1119,67 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
     press(kVK_ANSI_G);
     settle();
     check("the inner scroll box never moved", at().inner == 0, "I=" + std::to_string(at().inner));
+
+    // Link hints.
+    const double shown_ms = show_hints();
+    const auto counts = hint_counts_now();
+    check("hints: f shows labels", shown_ms >= 0 && counts.labels >= 10,
+          std::to_string(counts.labels) + " labels in " + std::to_string(static_cast<int>(shown_ms)) + " ms");
+    press(kVK_Escape);
+    pump(0.2);
+    for (NSString *dom_id : @[ @"kn-checkbox", @"kn-tabindex", @"kn-role-button", @"kn-iframe-link", @"kn-ce",
+                               @"kn-inner-link" ]) {
+      AXUIElementRef element = find_dom(pid, dom_id);
+      std::string label;
+      if (element != nullptr) {
+        // Only the labels from the last showing are recorded; reshow to look.
+        label = label_for(copy_frame(element));
+        CFRelease(element);
+      }
+      check((std::string{"hints: "} + dom_id.UTF8String + " has a label").c_str(), !label.empty(), "");
+    }
+    for (NSString *dom_id : @[ @"kn-inner-hidden-link", @"kn-offscreen-link" ]) {
+      AXUIElementRef element = find_dom(pid, dom_id);
+      std::string label;
+      if (element != nullptr) {
+        label = label_for(copy_frame(element));
+        CFRelease(element);
+      }
+      check((std::string{"hints: "} + dom_id.UTF8String + " (hidden) has none").c_str(), label.empty(), "");
+    }
+
+    AXUIElementRef input = find_dom(pid, @"kn-input");
+    show_hints();
+    type_label(input ? label_for(copy_frame(input)) : "");
+    pump(0.5);
+    check("hints: an input's label focuses it", page_focus(pid) == "kn-input", "F=" + page_focus(pid));
+    if (input) CFRelease(input);
+    press(kVK_Escape, kCGEventFlagMaskAlternate);  // leave the field
+    pump(0.4);
+
+    AXUIElementRef link = find_dom(pid, @"kn-link");
+    const CGRect link_frame = link ? copy_frame(link) : CGRectNull;
+    if (link) CFRelease(link);
+    show_hints();
+    type_label(label_for(link_frame));
+    settle();
+    check("hints: a link's label follows it (to the anchor)", at().y > 300, "Y=" + std::to_string(at().y));
+    press(kVK_ANSI_G);
+    press(kVK_ANSI_G);
+    settle();
+
+    const long tabs_before = count_tabs(pid);
+    show_hints(kVK_ANSI_F, kCGEventFlagMaskShift, u'F');
+    type_label(label_for(link_frame));
+    pump(1.5);
+    const long tabs_after = count_tabs(pid);
+    if (tabs_before <= 0) {
+      std::printf("  skip hints: F opens the link in a new tab (tabs not countable here)\n");
+    } else {
+      check("hints: F opens the link in a new tab", tabs_after == tabs_before + 1,
+            "tabs " + std::to_string(tabs_before) + " -> " + std::to_string(tabs_after));
+    }
+    check("hints: F left this page where it was", read_page(pid).ok && at().y == 0, "Y=" + std::to_string(at().y));
   }
 
   CGEventTapEnable(tap, false);
@@ -790,3 +1257,105 @@ auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int {
   return 0;
 }
 
+auto keynav_count_tabs(const std::string &bundle) -> int {
+  NSArray<NSRunningApplication *> *apps =
+      [NSRunningApplication runningApplicationsWithBundleIdentifier:@(bundle.c_str())];
+  if (apps.count == 0) {
+    return 1;
+  }
+  g_tab_debug = true;
+  std::printf("tabs=%ld\n", count_tabs(apps.firstObject.processIdentifier));
+  return 0;
+}
+
+// Runs the real hint collector on each app's focused window (brought forward
+// with AXFrontmost) and reports counts and timings. Never activates anything.
+auto keynav_collect_check(const std::vector<std::string> &bundles, const std::string &url_suffix) -> int {
+  [NSApplication sharedApplication];
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+  [NSApp finishLaunching];
+  spacehound::keynav::collector_state state;
+  for (const auto &bundle : bundles) {
+    NSArray<NSRunningApplication *> *apps =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@(bundle.c_str())];
+    if (apps.count == 0) {
+      std::printf("== %s: not running\n", bundle.c_str());
+      continue;
+    }
+    const pid_t pid = apps.firstObject.processIdentifier;
+    std::system(("/usr/bin/open -b " + bundle).c_str());  // LaunchServices activation
+    pump(1.0);
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    // Raise its first window that is not the desktop, make it main, then
+    // bring the app forward.
+    CFTypeRef windows = nullptr;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &windows) == kAXErrorSuccess) {
+      for (CFIndex index = 0; index < CFArrayGetCount(static_cast<CFArrayRef>(windows)); ++index) {
+        auto window = static_cast<AXUIElementRef>(CFArrayGetValueAtIndex(static_cast<CFArrayRef>(windows), index));
+        CFTypeRef subrole = nullptr;
+        AXUIElementCopyAttributeValue(window, kAXSubroleAttribute, &subrole);
+        const bool standard = subrole && [(__bridge NSString *)subrole isEqualToString:@"AXStandardWindow"];
+        if (subrole) CFRelease(subrole);
+        if (standard) {
+          AXUIElementPerformAction(window, kAXRaiseAction);
+          AXUIElementSetAttributeValue(window, kAXMainAttribute, kCFBooleanTrue);
+          break;
+        }
+      }
+      CFRelease(windows);
+    }
+    AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+    CFRelease(app);
+    pump(1.5);
+    std::printf("== %s\n", bundle.c_str());
+    for (int run = 0; run < 3; ++run) {
+      const auto start = std::chrono::steady_clock::now();
+      const auto result = spacehound::keynav::collect_hints(state, {.chromium_accessibility = true});
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+      int kinds[4] = {};
+      for (const auto &target : result.targets) {
+        ++kinds[static_cast<int>(target.kind)];
+      }
+      std::printf("  run %d: targets=%zu (press=%d link=%d text=%d select=%d) nodes=%zu web=%zu predicate=%d "
+                  "capped=%d ms=%.1f%s\n",
+                  run, result.targets.size(), kinds[0], kinds[1], kinds[2], kinds[3], result.nodes,
+                  result.web_results, result.used_search_predicate ? 1 : 0, result.capped ? 1 : 0, ms,
+                  result.pid == pid ? "" : " (another app was focused)");
+      std::fflush(stdout);
+      if (run == 0) {
+        // Targets whose top-left corners nearly coincide.
+        auto role_of = [](const spacehound::keynav::hint_target &target) {
+          CFTypeRef role = nullptr;
+          AXUIElementCopyAttributeValue(target.element.get(), kAXRoleAttribute, &role);
+          std::string name = role ? [(__bridge NSString *)role UTF8String] : "?";
+          if (role) CFRelease(role);
+          return name;
+        };
+        for (std::size_t a = 0; a < result.targets.size(); ++a) {
+          for (std::size_t b = a + 1; b < result.targets.size(); ++b) {
+            const auto &one = result.targets[a].frame;
+            const auto &two = result.targets[b].frame;
+            if (std::abs(one.origin.x - two.origin.x) < 14 && std::abs(one.origin.y - two.origin.y) < 14) {
+              std::printf("    near: %s %.0fx%.0f @%.0f,%.0f  ~  %s %.0fx%.0f @%.0f,%.0f\n", role_of(result.targets[a]).c_str(),
+                          one.size.width, one.size.height, one.origin.x, one.origin.y,
+                          role_of(result.targets[b]).c_str(), two.size.width, two.size.height, two.origin.x,
+                          two.origin.y);
+            }
+          }
+        }
+      }
+    }
+  }
+  (void)url_suffix;
+  return 0;
+}
+
+// Posts one key press at the HID level, as a keyboard would (unmarked, so
+// SpaceHound treats it as real).
+auto keynav_press(int key_code) -> int {
+  g_source = CGEventSourceCreate(kCGEventSourceStatePrivate);
+  post(static_cast<CGKeyCode>(key_code), true, 0, 0);
+  post(static_cast<CGKeyCode>(key_code), false, 0, 0);
+  usleep(50000);
+  return 0;
+}

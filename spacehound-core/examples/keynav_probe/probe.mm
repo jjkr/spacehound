@@ -38,6 +38,11 @@
 //   jumps BUNDLE...
 //         Compare encodings of a gg/G scroll burst on the fixture page
 //         (served at http://127.0.0.1:8765/page.html).
+//   collect BUNDLE...
+//         Run the real hint collector on each app's raised window (counts and
+//         timings only; nothing is activated).
+//   tabs BUNDLE
+//         Count the tabs in an app's focused window, as `browsers` does.
 
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
@@ -2104,6 +2109,9 @@ auto cmd_swhang(const args &a) -> int {
 
 auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, bool spotlight) -> int;
 auto keynav_fixture_window(double seconds) -> int;
+auto keynav_press(int key_code) -> int;
+auto keynav_collect_check(const std::vector<std::string> &bundles, const std::string &url_suffix) -> int;
+auto keynav_count_tabs(const std::string &bundle) -> int;
 auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int;
 auto keynav_browser_check(const std::string &settings_path, const std::string &url,
                           const std::vector<std::string> &bundles) -> int;
@@ -2112,7 +2120,7 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
   @autoreleasepool {
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     if (argc < 2) {
-      out("usage: KeyNavProbe hints|audit|focus|scroll|menu|extras|tap|hang|swhang|fixture|runtime|browsers|jumps ...\n");
+      out("usage: KeyNavProbe hints|audit|focus|scroll|menu|extras|tap|hang|swhang|fixture|runtime|browsers|jumps|collect|tabs ...\n");
       return 1;
     }
     const std::string command = argv[1];
@@ -2139,6 +2147,15 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
         return 1;
       }
       return keynav_runtime_check(a.positional[0], std::atoi(a.positional[1].c_str()), a.flag("spotlight"));
+    }
+    if (command == "press" && !a.positional.empty()) {
+      return keynav_press(std::atoi(a.positional[0].c_str()));
+    }
+    if (command == "collect") {
+      return keynav_collect_check(a.positional, "");
+    }
+    if (command == "tabs" && !a.positional.empty()) {
+      return keynav_count_tabs(a.positional[0]);
     }
     if (command == "jumps") {
       return keynav_jump_experiment(a.positional);

@@ -243,4 +243,7 @@ class workspace final {
 /// Returns `NSWorkspaceActiveSpaceDidChangeNotification` as a Core Foundation string view.
 [[nodiscard]] auto active_space_did_change_notification() noexcept -> cf::string_view;
 
+/// Returns `NSWorkspaceDidActivateApplicationNotification` as a Core Foundation string view.
+[[nodiscard]] auto did_activate_application_notification() noexcept -> cf::string_view;
+
 }  // namespace spacehound::ns

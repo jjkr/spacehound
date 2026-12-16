@@ -3,10 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <vector>
 
 #include <spacehound/keynav.hpp>
+#include <spacehound/keynav_hints.hpp>
 #include <spacehound/keynav_scroll.hpp>
 
 namespace {
@@ -500,4 +502,153 @@ TEST(keynav_tests, animator_cancel_ends_the_gesture) {
   EXPECT_TRUE(animator.tick(1.0 / 120.0).empty());
 }
 
+// --- link hints ------------------------------------------------------------
+
+auto key(char32_t character, std::uint16_t code = 0) -> keynav::key_event {
+  return keynav::key_event{.down = true, .character = character, .key_code = code};
+}
+
+TEST(keynav_tests, hint_characters_are_normalized) {
+  EXPECT_EQ(keynav::normalize_hint_characters(U"SadF"), std::u32string(U"sadf"));
+  EXPECT_FALSE(keynav::normalize_hint_characters(U"a").has_value());
+  EXPECT_FALSE(keynav::normalize_hint_characters(U"aba").has_value());
+  EXPECT_FALSE(keynav::normalize_hint_characters(U"aA").has_value());
+  EXPECT_FALSE(keynav::normalize_hint_characters(U"a b").has_value());
+}
+
+TEST(keynav_tests, labels_are_prefix_free_and_balanced) {
+  for (const std::size_t count : {1U, 2U, 3U, 13U, 14U, 15U, 100U, 196U, 197U, 1500U}) {
+    const auto labels = keynav::generate_labels(count, keynav::default_hint_characters);
+    ASSERT_EQ(labels.size(), count);
+    std::size_t shortest = SIZE_MAX;
+    std::size_t longest = 0;
+    for (std::size_t a = 0; a < labels.size(); ++a) {
+      shortest = std::min(shortest, labels[a].size());
+      longest = std::max(longest, labels[a].size());
+      for (std::size_t b = 0; b < labels.size(); ++b) {
+        if (a != b) {
+          ASSERT_FALSE(labels[b].starts_with(labels[a])) << count;
+        }
+      }
+    }
+    EXPECT_LE(longest - shortest, 1U) << count;
+  }
+  // Few targets: the first characters of the set (the home row), sorted.
+  EXPECT_EQ(keynav::generate_labels(3, U"sadf"), (std::vector<std::u32string>{U"a", U"d", U"s"}));
+  // One more than the alphabet: one character expands, the first ones stay short.
+  const auto five = keynav::generate_labels(5, U"sadf");
+  EXPECT_EQ(five.size(), 5U);
+  EXPECT_EQ(std::count_if(five.begin(), five.end(), [](const auto &l) { return l.size() == 1; }), 3);
+}
+
+TEST(keynav_tests, reading_order_buckets_rows) {
+  const std::vector<keynav::hint_rect> frames = {
+      {.x = 300, .y = 103, .width = 10, .height = 10},  // row 1, right
+      {.x = 10, .y = 200, .width = 10, .height = 10},   // row 2
+      {.x = 20, .y = 100, .width = 10, .height = 10},   // row 1, left
+      {.x = 150, .y = 106, .width = 10, .height = 10},  // row 1, middle (within tolerance)
+  };
+  EXPECT_EQ(keynav::reading_order(frames), (std::vector<std::size_t>{2, 3, 0, 1}));
+}
+
+TEST(keynav_tests, dedupe_keeps_the_outer_frame) {
+  const std::vector<keynav::hint_rect> frames = {
+      {.x = 10, .y = 10, .width = 100, .height = 20},
+      {.x = 11, .y = 10, .width = 99, .height = 21},  // same box, inner element
+      {.x = 10, .y = 40, .width = 100, .height = 20},
+      {.x = 10, .y = 40, .width = 0, .height = 20},   // empty
+  };
+  EXPECT_EQ(keynav::dedupe_frames(frames), (std::vector<std::size_t>{0, 2}));
+}
+
+TEST(keynav_tests, dedupe_drops_parts_of_enclosing_targets) {
+  const std::vector<keynav::hint_rect> frames = {
+      {.x = 388, .y = 338, .width = 152, .height = 33},  // a text area
+      {.x = 394, .y = 341, .width = 140, .height = 14},  // its inner editor group
+      {.x = 10, .y = 40, .width = 50, .height = 41},     // a tab
+      {.x = 12, .y = 40, .width = 16, .height = 16},     // its close button
+      {.x = 318, .y = 238, .width = 44, .height = 19},   // a pop-up button
+      {.x = 318, .y = 238, .width = 44, .height = 5},    // its menu item
+  };
+  const std::vector<bool> encloses = {true, false, false, false, true, false};
+  EXPECT_EQ(keynav::dedupe_frames(frames, 2.0, encloses), (std::vector<std::size_t>{0, 2, 3, 4}));
+  EXPECT_EQ(keynav::dedupe_frames(frames).size(), 6U);
+}
+
+TEST(keynav_tests, hint_input_narrows_and_activates) {
+  keynav::hint_input input;
+  input.begin();
+  EXPECT_TRUE(input.collecting());
+  EXPECT_EQ(input.set_labels({U"sa", U"sd", U"a"}).outcome, keynav::hint_outcome::none);
+  auto step = input.on_key_down(key(U's', 1));
+  EXPECT_TRUE(step.swallow);
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::update);
+  EXPECT_TRUE(input.matches(0));
+  EXPECT_FALSE(input.matches(2));
+  step = input.on_key_down(key(U'x', 7));  // no label: ignored
+  EXPECT_TRUE(step.swallow);
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::none);
+  step = input.on_key_down(key(0, keynav::backspace_key_code));
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::update);
+  EXPECT_TRUE(input.typed().empty());
+  step = input.on_key_down(key(U'S', 1));
+  step = input.on_key_down(key(U'D', 2));  // case-insensitive
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::activate);
+  EXPECT_EQ(step.index, 1U);
+  EXPECT_FALSE(input.active());
+  // The key-ups of what hint mode swallowed are swallowed too.
+  EXPECT_TRUE(input.on_key_up(2));
+  EXPECT_TRUE(input.on_key_up(1));
+  EXPECT_FALSE(input.on_key_up(1));
+  EXPECT_FALSE(input.on_key_down(key(U's', 1)).swallow);  // idle
+}
+
+TEST(keynav_tests, hint_input_activates_a_unique_prefix) {
+  keynav::hint_input input;
+  input.begin();
+  (void)input.set_labels({U"s", U"a"});
+  const auto step = input.on_key_down(key(U'a', 0));
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::activate);
+  EXPECT_EQ(step.index, 1U);
+}
+
+TEST(keynav_tests, hint_input_buffers_keys_while_collecting) {
+  keynav::hint_input input;
+  input.begin();
+  EXPECT_TRUE(input.on_key_down(key(U's', 1)).swallow);
+  EXPECT_TRUE(input.on_key_down(key(U'd', 2)).swallow);
+  const auto step = input.set_labels({U"sa", U"sd", U"a"});
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::activate);
+  EXPECT_EQ(step.index, 1U);
+  EXPECT_FALSE(step.swallow);
+}
+
+TEST(keynav_tests, hint_input_cancels) {
+  keynav::hint_input input;
+  input.begin();
+  (void)input.set_labels({U"sa", U"sd"});
+  auto step = input.on_key_down(key(0, keynav::escape_key_code));
+  EXPECT_TRUE(step.swallow);
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::cancel);
+  EXPECT_FALSE(input.active());
+
+  input.begin();
+  auto chord = key(U'\t', 48);
+  chord.command = true;
+  step = input.on_key_down(chord);  // ⌘Tab ends hint mode and passes
+  EXPECT_FALSE(step.swallow);
+  EXPECT_EQ(step.outcome, keynav::hint_outcome::cancel);
+  EXPECT_FALSE(input.on_key_up(48));
+
+  input.begin();
+  EXPECT_EQ(input.set_labels({}).outcome, keynav::hint_outcome::cancel);
+  EXPECT_FALSE(input.active());
+
+  input.begin();  // Esc while collecting
+  EXPECT_EQ(input.on_key_down(key(0, keynav::escape_key_code)).outcome, keynav::hint_outcome::cancel);
+  EXPECT_EQ(input.set_labels({U"a", U"s"}).outcome, keynav::hint_outcome::none);
+  EXPECT_FALSE(input.active());
+}
+
 }  // namespace
+

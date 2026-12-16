@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #import "SHRuntimeHost.h"
+#import "SHHintOverlayController.h"
 #import "SHLogging.h"
 #import "SHSettingsStore.h"
+
+#include <vector>
 
 #include <spacehound/daemon.hpp>
 
@@ -32,6 +35,65 @@ auto settings_file_path(NSURL *url) -> std::filesystem::path {
 
 @implementation SHRuntimeHost {
   spacehound::daemon::runtime _runtime;
+  SHHintOverlayController *_hintOverlay;
+}
+
+// Keyboard Navigation's presenter: called on the core's threads, in order;
+// each call copies what it needs and hops to the main queue, which keeps the
+// order.
+static void SHRuntimeHostShowHints(const spacehound::daemon::hint_view *hints, std::size_t count, void *context) {
+  __weak SHRuntimeHost *weakHost = (__bridge SHRuntimeHost *)context;
+  std::vector<CGRect> frames;
+  frames.reserve(count);
+  NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:count];
+  for (std::size_t index = 0; index < count; ++index) {
+    frames.push_back(CGRectMake(hints[index].x, hints[index].y, hints[index].width, hints[index].height));
+    [labels addObject:[NSString stringWithUTF8String:hints[index].label.c_str()] ?: @""];
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    SHRuntimeHost *host = weakHost;
+    if (host == nil) {
+      return;
+    }
+    [host->_hintOverlay showHintsWithFrames:frames.data() labels:labels];
+  });
+}
+
+static void SHRuntimeHostFilterHints(const char *typed, void *context) {
+  __weak SHRuntimeHost *weakHost = (__bridge SHRuntimeHost *)context;
+  NSString *text = [NSString stringWithUTF8String:typed] ?: @"";
+  dispatch_async(dispatch_get_main_queue(), ^{
+    SHRuntimeHost *host = weakHost;
+    if (host == nil) {
+      return;
+    }
+    [host->_hintOverlay filterWithTyped:text];
+  });
+}
+
+static void SHRuntimeHostHideHints(void *context) {
+  __weak SHRuntimeHost *weakHost = (__bridge SHRuntimeHost *)context;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    SHRuntimeHost *host = weakHost;
+    if (host == nil) {
+      return;
+    }
+    [host->_hintOverlay hideHints];
+  });
+}
+
+static void SHRuntimeHostShowMessage(
+    const char *message, double x, double y, double width, double height, void *context) {
+  __weak SHRuntimeHost *weakHost = (__bridge SHRuntimeHost *)context;
+  NSString *text = [NSString stringWithUTF8String:message] ?: @"";
+  const CGRect frame = CGRectMake(x, y, width, height);
+  dispatch_async(dispatch_get_main_queue(), ^{
+    SHRuntimeHost *host = weakHost;
+    if (host == nil) {
+      return;
+    }
+    [host->_hintOverlay showMessage:text nearFrame:frame];
+  });
 }
 
 static void SHRuntimeHostActiveSpaceChanged(
@@ -55,6 +117,7 @@ static void SHRuntimeHostActiveSpaceChanged(
 
   _menuBarTitle = @"";
   _startError = nil;
+  _hintOverlay = [[SHHintOverlayController alloc] init];
   return self;
 }
 
@@ -192,6 +255,11 @@ static void SHRuntimeHostActiveSpaceChanged(
   options.settings_path_override = settings_file_path(settingsURL);
   options.observer.active_space_changed = SHRuntimeHostActiveSpaceChanged;
   options.observer.context = (__bridge void *)self;
+  options.hint_presenter.show_hints = SHRuntimeHostShowHints;
+  options.hint_presenter.filter_hints = SHRuntimeHostFilterHints;
+  options.hint_presenter.hide_hints = SHRuntimeHostHideHints;
+  options.hint_presenter.show_message = SHRuntimeHostShowMessage;
+  options.hint_presenter.context = (__bridge void *)self;
 
   const auto started = _runtime.start(options);
   if (!started.has_value()) {

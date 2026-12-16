@@ -36,6 +36,9 @@ targets:
       - path: spacehound-core/lib/keynav_runtime.cpp
       - path: spacehound-core/lib/keynav_scroll.cpp
       - path: spacehound-core/lib/keynav_scroller.cpp
+      - path: spacehound-core/lib/keynav_hints.cpp
+      - path: spacehound-core/lib/keynav_hinter.cpp
+      - path: spacehound-core/lib/keynav_hint_mode.cpp
       - path: spacehound-core/lib/mission_control.cpp
       - path: spacehound-core/lib/ns.mm
         compilerFlags:

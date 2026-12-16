@@ -22,6 +22,7 @@
 #include <spacehound/keynav.hpp>
 #include <spacehound/settings.hpp>
 
+#include "keynav_hint_mode.hpp"
 #include "keynav_scroller.hpp"
 
 namespace spacehound::keynav {
@@ -34,6 +35,10 @@ struct runtime_settings final {
   uncertain_policy policy = uncertain_policy::passthrough;
   int scroll_step = settings::default_scroll_step;
   bool smooth_scroll = true;
+  std::u32string hint_characters;
+  bool new_tab_in_background = true;
+  bool restore_cursor_after_click = true;
+  bool chromium_accessibility = true;
 
   [[nodiscard]] auto operator==(const runtime_settings &) const -> bool = default;
 };
@@ -127,6 +132,12 @@ class controller final {
   // mode, including passthrough apps such as terminals; holding one scrolls
   // continuously until its key-up.
   void hotkey_scroll(action act, std::uint16_t key_code, const runtime_settings &settings);
+  // Link hints: the f/F commands and the keynav_hints(_new_tab) hotkeys
+  // (input thread); cancel_hints from any thread (mouse, app switch, hotkey).
+  void set_hint_presenter(const daemon::hint_presenter &presenter);
+  void start_hints(bool new_tab, const runtime_settings &settings);
+  void cancel_hints(const char *reason);
+
   // An autorepeat of a held scroll hotkey: true when it is ours (swallow it).
   auto hotkey_repeat(std::uint16_t key_code, const runtime_settings &settings) -> bool;
   // A key-up: true when it ends a held scroll hotkey (swallow it).
@@ -140,6 +151,7 @@ class controller final {
   engine engine_;
   focus_reader reader_;
   scroller scroller_{reader_.queue()};
+  hint_mode hints_{reader_.queue()};
   // Scroll hotkeys held down, by key code (input thread only).
   std::unordered_map<std::uint16_t, action> held_hotkeys_;
   std::atomic<bool> paused_{false};

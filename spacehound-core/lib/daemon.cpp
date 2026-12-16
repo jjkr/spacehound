@@ -589,6 +589,16 @@ auto compile_action(
     return result;
   }
 
+  if (action_id == "keynav_hints") {
+    result.local = detail::local_action::keynav_hints;
+    return result;
+  }
+
+  if (action_id == "keynav_hints_new_tab") {
+    result.local = detail::local_action::keynav_hints_new_tab;
+    return result;
+  }
+
   return std::nullopt;
 }
 
@@ -668,7 +678,8 @@ auto initialize_runtime(
   context.synthetic_source.set_user_data(detail::synthetic_event_marker);
 
   const auto event_mask = CGEventMaskBit(cg::gesture_event_type) | CGEventMaskBit(kCGEventKeyDown) |
-                          CGEventMaskBit(kCGEventKeyUp);
+                          CGEventMaskBit(kCGEventKeyUp) | CGEventMaskBit(kCGEventLeftMouseDown) |
+                          CGEventMaskBit(kCGEventRightMouseDown) | CGEventMaskBit(kCGEventOtherMouseDown);
   tap = cg::event_tap::create(
       kCGHIDEventTap,
       kCGHeadInsertEventTap,
@@ -694,6 +705,16 @@ auto initialize_runtime(
             }
 
             if (context == nullptr) {
+              return event_ref;
+            }
+
+            // A click ends hint mode (the mouse-down mask is listen-only in
+            // effect: these always pass).
+            if (type == kCGEventLeftMouseDown || type == kCGEventRightMouseDown ||
+                type == kCGEventOtherMouseDown) {
+              if (!detail::is_synthetic_daemon_event(event)) {
+                context->keyboard_navigation.cancel_hints("mouse");
+              }
               return event_ref;
             }
 
@@ -788,7 +809,15 @@ auto initialize_runtime(
                 continue;
               }
 
+              // A hotkey ends hint mode, then runs.
+              context->keyboard_navigation.cancel_hints("hotkey");
               switch (hotkey.local) {
+                case detail::local_action::keynav_hints:
+                  context->keyboard_navigation.start_hints(false, *keyboard_navigation);
+                  break;
+                case detail::local_action::keynav_hints_new_tab:
+                  context->keyboard_navigation.start_hints(true, *keyboard_navigation);
+                  break;
                 case detail::local_action::keynav_toggle:
                   (void)context->keyboard_navigation.toggle_paused();
                   break;
@@ -893,6 +922,8 @@ class runtime::impl final {
   ns::workspace workspace{};
   ns::notification_center workspace_notification_center{};
   ns::notification_observer active_space_observer{};
+  ns::notification_center application_notification_center{};
+  ns::notification_observer application_activation_observer{};
   std::optional<workspace_state> last_workspace_state{};
 
   static void handle_active_space_change(void *context) {
@@ -901,7 +932,33 @@ class runtime::impl final {
       return;
     }
 
+    self->context.keyboard_navigation.cancel_hints("space-change");
     self->notify_active_space_change(false);
+  }
+
+  static void handle_application_activated(void *context) {
+    auto *self = static_cast<impl *>(context);
+    if (self != nullptr) {
+      self->context.keyboard_navigation.cancel_hints("app-switch");
+    }
+  }
+
+  // Hint mode ends when another app comes forward. Failing to observe it is
+  // not fatal: clicks, Esc and hotkeys still end hint mode.
+  void register_application_activation_observer() {
+    auto shared = ns::workspace::shared();
+    if (!shared) {
+      return;
+    }
+    application_notification_center = shared.notification_center();
+    if (!application_notification_center) {
+      return;
+    }
+    application_activation_observer = application_notification_center.add_observer(
+        ns::did_activate_application_notification(), &impl::handle_application_activated, this);
+    if (!application_activation_observer) {
+      os_log_error(diagnostics::lifecycle_log(), "App activation observer setup failed");
+    }
   }
 
   auto apply_settings_document(const settings::document &document) -> void {
@@ -1112,6 +1169,8 @@ auto runtime::start(const options &options) -> std::expected<void, error> {
         runtime_error("Failed to register the active Space observer."));
   }
 
+  started->context.keyboard_navigation.set_hint_presenter(options.hint_presenter);
+  started->register_application_activation_observer();
   started->start_input_thread();
   started->tap.enable(true);
   started->notify_active_space_change(true);
@@ -1129,6 +1188,8 @@ void runtime::stop() noexcept {
   impl_->stop_input_thread();
   impl_->active_space_observer = {};
   impl_->workspace_notification_center = {};
+  impl_->application_activation_observer = {};
+  impl_->application_notification_center = {};
   impl_->workspace = {};
 
   impl_.reset();

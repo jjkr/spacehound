@@ -14,6 +14,7 @@
 #include <spacehound/cf.hpp>
 #include <spacehound/ns.hpp>
 
+#include <spacehound/keynav_hints.hpp>
 #include <spacehound/keynav_scroll.hpp>
 
 #include "internal/keynav_ax.hpp"
@@ -105,6 +106,18 @@ auto compile_settings(const settings::keynav_settings &source,
   result.enabled = source.enabled;
   result.scroll_step = source.scroll_step;
   result.smooth_scroll = source.smooth_scroll;
+  result.new_tab_in_background = source.new_tab_in_background;
+  result.restore_cursor_after_click = source.restore_cursor_after_click;
+  result.chromium_accessibility = source.enable_chromium_accessibility;
+  result.hint_characters = std::u32string{default_hint_characters};
+  if (const auto decoded = decode_utf8(source.hint_characters)) {
+    if (auto normalized = normalize_hint_characters(*decoded)) {
+      result.hint_characters = std::move(*normalized);
+    } else if (rejected != nullptr) {
+      rejected->push_back({.action_id = "hintCharacters", .keys = source.hint_characters,
+                           .reason = "needs two or more distinct printable characters"});
+    }
+  }
   result.policy = source.uncertain_focus == settings::keynav_uncertain_focus::normal
                       ? uncertain_policy::normal
                       : uncertain_policy::passthrough;
@@ -332,6 +345,7 @@ void controller::sync_state(const std::shared_ptr<const runtime_settings> &setti
   const bool paused = paused_.load(std::memory_order_relaxed);
   if (settings != settings_seen_ || paused != paused_seen_) {
     engine_.reset();
+    hints_.cancel("settings");
     settings_seen_ = settings;
     paused_seen_ = paused;
   }
@@ -392,6 +406,11 @@ auto controller::on_key_event(cg::event_view event,
       event.integer_field(kCGKeyboardEventAutorepeat) != 0,
       std::u16string_view{reinterpret_cast<const char16_t *>(buffer.data()), length});
 
+  // Hint mode takes every key while it runs (and the ups of what it took).
+  if (const auto hinted = hints_.on_key(key)) {
+    return *hinted;
+  }
+
   const bool needs_focus = engine_.needs_focus(key, settings->keys);
   const auto focus = needs_focus ? focus_for(*settings) : focus_context{};
   const auto decision = engine_.on_key(key, focus, settings->keys, settings->policy);
@@ -406,6 +425,8 @@ auto controller::on_key_event(cg::event_view event,
                  action_id(*decision.command).data());
     if (is_scroll_action(*decision.command)) {
       scroller_.scroll(*decision.command, settings->scroll_step, settings->smooth_scroll);
+    } else if (*decision.command == action::link_hints || *decision.command == action::link_hints_new_tab) {
+      start_hints(*decision.command == action::link_hints_new_tab, *settings);
     }
   }
   if (decision.repeating && is_scroll_action(*decision.repeating)) {
@@ -415,6 +436,21 @@ auto controller::on_key_event(cg::event_view event,
     scroller_.release();
   }
   return decision.swallow;
+}
+
+void controller::set_hint_presenter(const daemon::hint_presenter &presenter) {
+  hints_.set_presenter(presenter);
+}
+
+void controller::start_hints(bool new_tab, const runtime_settings &settings) {
+  hints_.start(new_tab, hint_settings{.characters = settings.hint_characters,
+                                      .chromium_accessibility = settings.chromium_accessibility,
+                                      .new_tab_in_background = settings.new_tab_in_background,
+                                      .restore_cursor = settings.restore_cursor_after_click});
+}
+
+void controller::cancel_hints(const char *reason) {
+  hints_.cancel(reason);
 }
 
 void controller::hotkey_scroll(action act, std::uint16_t key_code, const runtime_settings &settings) {
