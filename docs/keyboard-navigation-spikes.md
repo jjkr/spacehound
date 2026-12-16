@@ -50,9 +50,11 @@ over the Apple menu.
 | 10 small *non-phased* events | ✅ | ✅ | ✅ | ❌ ~0 | ❌ ~0 |
 
 - **Location routing is enough.** The window server routes by the event's
-  location, and every app hit-tests with it, so the cursor never needs to
-  move. Warping kept the cursor away for 0.6 ms (no wait) or ~18 ms (with a
-  16 ms wait), and it isn't needed.
+  location, and every app hit-tests with it. Warping kept the cursor away for
+  0.6 ms (no wait) or ~18 ms (with a 16 ms wait), and it isn't needed.
+  **Correction (after Phase 3):** posting a located scroll event moves the
+  pointer to that location. This spike never looked at the pointer; see
+  [Scrolling moved the pointer](#scrolling-moved-the-pointer).
 - **Nested scroll box**: in Chrome, a location-tagged event at the inner box
   scrolled the box (120 px) and not the page. On Safari and Firefox the result
   is inconclusive, because the fixture's page-reset step didn't reliably
@@ -450,6 +452,38 @@ without activating anything (median of 3):
 Finder's name cells (`AXTextField` inside rows) get no hints of their own, as
 designed. The Phase 0 walker found 88 targets there, 20 of them those cells.
 With Finder's desktop focused there are no targets, and `f` shows "No hints".
+
+## Scrolling moved the pointer
+
+Found in use after Phase 3: `j` in Safari took the pointer from (480, 463) to
+(1030, 729), the web area's centre. A listen-only tap showed only the
+scroller's phased scroll events and no mouse moves. From the probe (which,
+like SpaceHound, has Accessibility access), a phased 10-event stream at the
+same point:
+
+| Posted | Pointer moves | Page scrolls |
+| --- | --- | --- |
+| HID tap | yes | yes |
+| Session tap | yes | yes |
+| `CGEventPostToPid` | no | no (Safari) |
+
+The same posts from a binary without Accessibility access moved nothing and
+scrolled nothing: the window server dropped them, which is easy to mistake
+for a pass.
+
+Fix (§7.2): aim at the pointer when it is over the target, else at the
+centre and return the pointer once the scroll stops. The `runtime` check
+now checks the pointer:
+
+| Check | Fixture | Safari | Chrome | Firefox |
+| --- | --- | --- | --- | --- |
+| Pointer over the target: `j` scrolls, pointer stays | ✅ | ✅ | ✅ | ✅ |
+| Pointer beside the window: `j` scrolls, pointer comes back | ✅ | ✅ | no room | no room |
+| Held `j` and a `G` burst, pointer beside the window | ✅ | | | |
+
+("No room": the window filled the screen.) The first version checked only
+that the pointer had reached the target before returning it, and a native
+`G` burst (40 events posted at once) carried it off again after the return.
 
 ## Still to verify (moved into later phases)
 

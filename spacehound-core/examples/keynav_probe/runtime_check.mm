@@ -456,6 +456,59 @@ auto value_length(AXUIElementRef element) -> long {
 
 }  // namespace
 
+auto pointer_now() -> CGPoint {
+  CGEventRef event = CGEventCreate(nullptr);
+  const CGPoint point = CGEventGetLocation(event);
+  CFRelease(event);
+  return point;
+}
+
+void move_pointer(CGPoint point) {
+  CGWarpMouseCursorPosition(point);
+  CGAssociateMouseAndMouseCursorPosition(true);
+  pump(0.15);
+}
+
+auto pointer_at(CGPoint point) -> bool {
+  const CGPoint now = pointer_now();
+  return std::fabs(now.x - point.x) <= 1.5 && std::fabs(now.y - point.y) <= 1.5;
+}
+
+auto describe_point(CGPoint point) -> std::string {
+  const CGPoint now = pointer_now();
+  return "pointer " + std::to_string(static_cast<int>(now.x)) + "," + std::to_string(static_cast<int>(now.y)) +
+         " (expected " + std::to_string(static_cast<int>(point.x)) + "," + std::to_string(static_cast<int>(point.y)) +
+         ")";
+}
+
+// The frame of the app's focused window.
+auto focused_window_frame(pid_t pid) -> CGRect {
+  CGRect frame = CGRectNull;
+  AXUIElementRef app = AXUIElementCreateApplication(pid);
+  CFTypeRef window = nullptr;
+  if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window) == kAXErrorSuccess) {
+    frame = copy_frame(static_cast<AXUIElementRef>(window));
+    CFRelease(window);
+  }
+  CFRelease(app);
+  return frame;
+}
+
+// A point on the main display outside `frame`, or null if there is no room.
+auto point_outside(CGRect frame) -> CGPoint {
+  const CGRect screen = CGDisplayBounds(CGMainDisplayID());
+  if (CGRectGetMaxX(frame) + 80 < CGRectGetMaxX(screen)) {
+    return CGPointMake(CGRectGetMaxX(frame) + 60, CGRectGetMidY(frame));
+  }
+  if (CGRectGetMinX(frame) - 80 > CGRectGetMinX(screen)) {
+    return CGPointMake(CGRectGetMinX(frame) - 60, CGRectGetMidY(frame));
+  }
+  if (CGRectGetMaxY(frame) + 80 < CGRectGetMaxY(screen)) {
+    return CGPointMake(CGRectGetMidX(frame), CGRectGetMaxY(frame) + 60);
+  }
+  return CGPointMake(-1, -1);
+}
+
 auto keynav_fixture_window(double seconds) -> int {
   [NSApplication sharedApplication];
   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -681,6 +734,49 @@ auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, b
   settle();
   const double after_option_k = offset(table) + (table_bar ? offset(table_bar) : 0);
   check("field: option-k scrolled back", after_option_k < after_option_j, describe(after_option_j, after_option_k));
+
+  // The pointer: scroll events go where they are located and carry the
+  // pointer along, so a scroll aims at the pointer when it is over the
+  // target, and otherwise puts the pointer back after.
+  {
+    const CGPoint saved = pointer_now();
+    CFTypeRef area = nullptr;
+    AXUIElementCopyAttributeValue(table, kAXParentAttribute, &area);
+    const CGRect area_frame = area ? copy_frame(static_cast<AXUIElementRef>(area)) : CGRectNull;
+    if (area) CFRelease(area);
+    focus(table);
+    to_top(table);
+    const CGPoint inside = CGPointMake(CGRectGetMinX(area_frame) + 25, CGRectGetMinY(area_frame) + 40);
+    move_pointer(inside);
+    before = offset(table);
+    press(kVK_ANSI_J);
+    settle();
+    check("pointer: over the table, j scrolls it", offset(table) - before > 30, describe(before, offset(table)));
+    check("pointer: and the pointer stays put", pointer_at(inside), describe_point(inside));
+
+    const CGPoint outside = point_outside(focused_window_frame(fixture_pid));
+    if (outside.x < 0) {
+      std::printf("  skip pointer: no room beside the fixture window\n");
+    } else {
+      move_pointer(outside);
+      before = offset(table);
+      press(kVK_ANSI_J);
+      settle();
+      check("pointer: elsewhere, j still scrolls the table", offset(table) - before > 30,
+            describe(before, offset(table)));
+      check("pointer: and the pointer comes back", pointer_at(outside), describe_point(outside));
+      before = offset(table);
+      press(kVK_ANSI_J, 0, 0, 10);
+      settle();
+      check("pointer: held j scrolls", offset(table) - before > 150, describe(before, offset(table)));
+      check("pointer: and the pointer comes back after", pointer_at(outside), describe_point(outside));
+      press(kVK_ANSI_G, kCGEventFlagMaskShift, u'G');
+      settle();
+      check("pointer: G (burst) leaves it where it was too", pointer_at(outside), describe_point(outside));
+      to_top(table);
+    }
+    move_pointer(saved);
+  }
 
   // Link hints: the recorded labels tell us which to type.
   {
@@ -1120,6 +1216,34 @@ auto keynav_browser_check(const std::string &settings_path, const std::string &u
     settle();
     check("the inner scroll box never moved", at().inner == 0, "I=" + std::to_string(at().inner));
 
+    // The pointer: over the page it is where the scroll goes, and stays put;
+    // elsewhere it comes back after.
+    {
+      const CGPoint saved = pointer_now();
+      const CGRect window = focused_window_frame(pid);
+      const CGPoint inside = CGPointMake(CGRectGetMaxX(window) - 120, CGRectGetMaxY(window) - 120);
+      move_pointer(inside);
+      press(kVK_ANSI_J);
+      settle();
+      check("pointer: over the page, j scrolls it", at().y > 0, describe(0, at().y));
+      check("pointer: and the pointer stays put", pointer_at(inside), describe_point(inside));
+      const CGPoint outside = point_outside(window);
+      if (outside.x >= 0) {
+        move_pointer(outside);
+        const int from = at().y;
+        press(kVK_ANSI_J);
+        settle();
+        check("pointer: elsewhere, j still scrolls the page", at().y > from, describe(from, at().y));
+        check("pointer: and the pointer comes back", pointer_at(outside), describe_point(outside));
+      } else {
+        std::printf("  skip pointer: no room beside the window\n");
+      }
+      press(kVK_ANSI_G);
+      press(kVK_ANSI_G);
+      settle();
+      move_pointer(saved);
+    }
+
     // Link hints.
     const double shown_ms = show_hints();
     const auto counts = hint_counts_now();
@@ -1359,3 +1483,112 @@ auto keynav_press(int key_code) -> int {
   usleep(50000);
   return 0;
 }
+
+// Prints the scroll-wheel and mouse-moved events seen at the HID level for
+// `seconds` (listen-only; nothing is changed).
+constexpr std::int64_t detail_marker = 0x5348544150494E47LL;
+
+auto keynav_listen(double seconds) -> int {
+  static int printed = 0;
+  const CGEventMask mask = CGEventMaskBit(kCGEventScrollWheel) | CGEventMaskBit(kCGEventMouseMoved);
+  CFMachPortRef tap = CGEventTapCreate(
+      kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask,
+      [](CGEventTapProxy, CGEventType type, CGEventRef event, void *) -> CGEventRef {
+        if (++printed > 60) {
+          return event;
+        }
+        const CGPoint at = CGEventGetLocation(event);
+        const bool marked = CGEventGetIntegerValueField(event, kCGEventSourceUserData) == detail_marker;
+        const long pid = static_cast<long>(CGEventGetIntegerValueField(event, kCGEventSourceUnixProcessID));
+        if (type == kCGEventScrollWheel) {
+          std::printf("%8.3f scroll at %.0f,%.0f dy=%lld phase=%lld momentum=%lld cont=%lld marked=%d pid=%ld\n",
+                      CFAbsoluteTimeGetCurrent() - floor(CFAbsoluteTimeGetCurrent() / 100) * 100, at.x, at.y,
+                      CGEventGetIntegerValueField(event, kCGScrollWheelEventPointDeltaAxis1),
+                      CGEventGetIntegerValueField(event, kCGScrollWheelEventScrollPhase),
+                      CGEventGetIntegerValueField(event, kCGScrollWheelEventMomentumPhase),
+                      CGEventGetIntegerValueField(event, kCGScrollWheelEventIsContinuous), marked ? 1 : 0, pid);
+        } else {
+          std::printf("%8.3f MOVED at %.0f,%.0f marked=%d pid=%ld\n",
+                      CFAbsoluteTimeGetCurrent() - floor(CFAbsoluteTimeGetCurrent() / 100) * 100, at.x, at.y,
+                      marked ? 1 : 0, pid);
+        }
+        std::fflush(stdout);
+        return event;
+      },
+      nullptr);
+  if (tap == nullptr) {
+    std::printf("no tap\n");
+    return 1;
+  }
+  CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(nullptr, tap, 0);
+  CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+  CGEventTapEnable(tap, true);
+  CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, false);
+  std::printf("events=%d\n", printed);
+  CFRelease(source);
+  CFRelease(tap);
+  return 0;
+}
+
+// Posts a short phased scroll stream at `at` by `mode` (hid, session, or pid
+// PID) and reports whether the pointer moved.
+auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int {
+  CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+  CGEventSourceSetUserData(source, detail_marker);
+  const auto where = [] {
+    CGEventRef now = CGEventCreate(nullptr);
+    const CGPoint point = CGEventGetLocation(now);
+    CFRelease(now);
+    return point;
+  };
+  const auto title = [pid] {
+    std::string text;
+    if (pid <= 0) {
+      return text;
+    }
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    CFTypeRef window = nullptr;
+    if (AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &window) == kAXErrorSuccess) {
+      CFTypeRef value = nullptr;
+      if (AXUIElementCopyAttributeValue(static_cast<AXUIElementRef>(window), kAXTitleAttribute, &value) ==
+          kAXErrorSuccess) {
+        text = [(__bridge NSString *)value UTF8String] ?: "";
+        CFRelease(value);
+      }
+      CFRelease(window);
+    }
+    CFRelease(app);
+    return text;
+  };
+  const std::string title_before = title();
+  const CGPoint before = where();
+  const auto send = [&](int dy, int phase) {
+    CGEventRef event = CGEventCreateScrollWheelEvent2(source, kCGScrollEventUnitPixel, 2, dy, 0, 0);
+    CGEventSetLocation(event, at);
+    CGEventSetFlags(event, 0);
+    CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, 1);
+    CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, phase);
+    if (mode == "hid") {
+      CGEventPost(kCGHIDEventTap, event);
+    } else if (mode == "session") {
+      CGEventPost(kCGSessionEventTap, event);
+    } else {
+      CGEventPostToPid(pid, event);
+    }
+    CFRelease(event);
+  };
+  send(0, 1);
+  for (int i = 0; i < 10; ++i) {
+    send(-8, 2);
+    usleep(8000);
+  }
+  send(0, 4);
+  usleep(300000);
+  const CGPoint after = where();
+  std::printf("%s: pointer %.0f,%.0f -> %.0f,%.0f moved=%d  page [%s] -> [%s]\n", mode.c_str(), before.x, before.y,
+              after.x, after.y, (std::fabs(after.x - before.x) > 2 || std::fabs(after.y - before.y) > 2) ? 1 : 0,
+              title_before.substr(0, 20).c_str(), title().substr(0, 20).c_str());
+  CFRelease(source);
+  return 0;
+}
+

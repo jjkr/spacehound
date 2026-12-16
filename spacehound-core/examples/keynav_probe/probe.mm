@@ -2110,6 +2110,8 @@ auto cmd_swhang(const args &a) -> int {
 auto keynav_runtime_check(const std::string &settings_path, pid_t fixture_pid, bool spotlight) -> int;
 auto keynav_fixture_window(double seconds) -> int;
 auto keynav_press(int key_code) -> int;
+auto keynav_listen(double seconds) -> int;
+auto keynav_post_test(const std::string &mode, pid_t pid, CGPoint at) -> int;
 auto keynav_collect_check(const std::vector<std::string> &bundles, const std::string &url_suffix) -> int;
 auto keynav_count_tabs(const std::string &bundle) -> int;
 auto keynav_jump_experiment(const std::vector<std::string> &bundles) -> int;
@@ -2147,6 +2149,13 @@ extern "C" __attribute__((visibility("default"))) int keynav_probe_main(int argc
         return 1;
       }
       return keynav_runtime_check(a.positional[0], std::atoi(a.positional[1].c_str()), a.flag("spotlight"));
+    }
+    if (command == "post-test" && a.positional.size() >= 3) {
+      return keynav_post_test(a.positional[0], a.positional.size() > 3 ? std::atoi(a.positional[3].c_str()) : 0,
+                              CGPointMake(std::atof(a.positional[1].c_str()), std::atof(a.positional[2].c_str())));
+    }
+    if (command == "listen") {
+      return keynav_listen(a.positional.empty() ? 4.0 : std::atof(a.positional[0].c_str()));
     }
     if (command == "press" && !a.positional.empty()) {
       return keynav_press(std::atoi(a.positional[0].c_str()));

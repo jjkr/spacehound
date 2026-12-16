@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <tuple>
 #include <string>
@@ -18,6 +19,7 @@
 #include <spacehound/cf.hpp>
 #include <spacehound/keynav_scroll.hpp>
 
+#include "internal/control_internal.hpp"
 #include "internal/keynav_ax.hpp"
 #include "internal/logging.hpp"
 
@@ -57,6 +59,40 @@ const auto value_attribute = cf::string_view{kAXValueAttribute};
 
 auto center(CGRect rect) -> CGPoint {
   return CGPointMake(CGRectGetMidX(rect), CGRectGetMidY(rect));
+}
+
+// Below the menu bar's level: normal, floating and modal windows, which take
+// scroll events. Higher levels are menus, overlays and the like.
+constexpr std::int64_t max_scroll_window_layer = 23;
+
+auto pointer_location() -> CGPoint {
+  CGEventRef event = CGEventCreate(nullptr);
+  if (event == nullptr) {
+    return CGPointMake(-1.0, -1.0);
+  }
+  const CGPoint location = CGEventGetLocation(event);
+  CFRelease(event);
+  return location;
+}
+
+auto near(CGPoint lhs, CGPoint rhs) -> bool {
+  return std::fabs(lhs.x - rhs.x) <= 1.0 && std::fabs(lhs.y - rhs.y) <= 1.0;
+}
+
+// The owner of the frontmost window under `point` that can take a scroll,
+// or 0.
+auto window_owner_at(CGPoint point) -> pid_t {
+  std::vector<control::detail::window_record> windows;
+  if (!control::detail::load_on_screen_windows(windows)) {
+    return 0;
+  }
+  for (const auto &window : windows) {
+    if (window.layer >= 0 && window.layer <= max_scroll_window_layer && window.alpha > 0.0 &&
+        CGRectContainsPoint(window.bounds, point)) {
+      return window.pid;
+    }
+  }
+  return 0;
 }
 
 struct scroll_target final {
@@ -181,6 +217,14 @@ struct scroller::state final {
   bool timer_running = false;
   bool has_point = false;
   CGPoint point{};
+  // Where the pointer was before a scroll aimed elsewhere carried it off
+  // (a located scroll event moves the pointer to its location).
+  std::optional<CGPoint> pointer_home;
+  // Scroll events posted, and the window server's count of applied ones,
+  // when `pointer_home` was set: to tell when the last has landed.
+  std::uint64_t posted_events = 0;
+  std::uint64_t posted_at_home = 0;
+  std::uint32_t applied_at_home = 0;
   clock::time_point last_tick{};
 
   ~state() {
@@ -298,13 +342,15 @@ struct scroller::state final {
     CGEventSetIntegerValueField(event, kCGScrollWheelEventIsContinuous, 1);
     CGEventSetIntegerValueField(event, kCGScrollWheelEventScrollPhase, phase_value(frame.phase));
     CGEventPost(kCGHIDEventTap, event);
+    ++posted_events;
     CFRelease(event);
   }
 
   // Points the animation at `at`, ending a gesture aimed elsewhere first.
-  void aim(CGPoint at) {
-    if (has_point && (std::fabs(at.x - point.x) > 1.0 || std::fabs(at.y - point.y) > 1.0) &&
-        animator.active()) {
+  // `home` is where to put the pointer back once scrolling stops, when `at`
+  // is not where it already is.
+  void aim(CGPoint at, std::optional<CGPoint> home) {
+    if (has_point && !near(at, point) && animator.active()) {
       animator.cancel();
       for (const auto &frame : animator.tick(0.0)) {
         post(point, frame);
@@ -312,6 +358,45 @@ struct scroller::state final {
     }
     point = at;
     has_point = true;
+    if (home && !pointer_home) {
+      set_home(*home);  // an earlier hop's home stays the one to return to
+    }
+  }
+
+  static auto applied_scroll_events() -> std::uint32_t {
+    return CGEventSourceCounterForEventType(kCGEventSourceStateHIDSystemState, kCGEventScrollWheel);
+  }
+
+  void set_home(CGPoint home) {
+    pointer_home = home;
+    posted_at_home = posted_events;
+    applied_at_home = applied_scroll_events();
+  }
+
+  // Once scrolling stops: puts the pointer back where it was, unless the user
+  // has moved it since.
+  void return_pointer() {
+    if (!pointer_home) {
+      return;
+    }
+    const CGPoint home = *pointer_home;
+    pointer_home.reset();
+    // Wait (briefly) until the window server has applied every event posted
+    // since: a burst is posted at once, and an event still on its way would
+    // carry the pointer off again.
+    const auto posted = static_cast<std::uint32_t>(posted_events - posted_at_home);
+    const auto deadline = clock::now() + std::chrono::milliseconds{100};
+    while (static_cast<std::uint32_t>(applied_scroll_events() - applied_at_home) < posted &&
+           clock::now() < deadline) {
+      usleep(1000);
+    }
+    if (!near(pointer_location(), point)) {
+      return;  // the user moved it
+    }
+    if (CGWarpMouseCursorPosition(home) == kCGErrorSuccess) {
+      // A warp otherwise holds back the user's own mouse moves for ~0.25 s.
+      (void)CGAssociateMouseAndMouseCursorPosition(true);
+    }
   }
 
   void start_timer() {
@@ -333,16 +418,29 @@ struct scroller::state final {
     if (!animator.active()) {
       timer_running = false;
       dispatch_suspend(timer);
+      return_pointer();
     }
   }
 
-  void jump_burst(CGPoint at, scroll_kind kind, bool native) {
+  void jump_burst(CGPoint at, std::optional<CGPoint> home, scroll_kind kind, bool native) {
     if (animator.active()) {
       animator.cancel();
       for (const auto &frame : animator.tick(0.0)) {
         post(point, frame);
       }
     }
+    point = at;
+    has_point = true;
+    if (home && !pointer_home) {
+      set_home(*home);
+    }
+    burst(at, kind, native);
+    if (!animator.active()) {
+      return_pointer();
+    }
+  }
+
+  void burst(CGPoint at, scroll_kind kind, bool native) {
     const std::int32_t sign = kind == scroll_kind::jump_top ? 1 : -1;
     if (!native) {
       post(at, {.phase = scroll_phase::began});
@@ -361,6 +459,7 @@ struct scroller::state final {
       CGEventSetLocation(event, at);
       CGEventSetFlags(event, 0);
       CGEventPost(kCGHIDEventTap, event);
+      ++posted_events;
       CFRelease(event);
     }
   }
@@ -417,6 +516,7 @@ scroller::~scroller() {
         self->post(self->point, frame);
       }
     }
+    self->return_pointer();
     self->stopped = true;
     dispatch_source_cancel(self->timer);
     if (!self->timer_running) {
@@ -443,23 +543,35 @@ void scroller::scroll(action act, int step, bool smooth) {
     os_log_debug(diagnostics::keyboard_navigation_log(),
                  "Scroll (action=%{public}s target=%{public}s native=%{public}d bar=%{public}d ms=%{public}.2f)",
                  action_id(act).data(), resolved->kind, resolved->native ? 1 : 0, resolved->scroll_bar ? 1 : 0, ms);
-    const CGPoint at = resolved->point;
-    if (request->kind != scroll_kind::step) {
-      if (self->jump_with_scroll_bar(*resolved, request->kind)) {
-        return;
-      }
-      run_on(self->scroll_queue, self, [at, kind = request->kind, native = resolved->native](state_ptr &target) {
-        if (!target->stopped) {
-          target->jump_burst(at, kind, native);
-        }
-      });
+    if (request->kind != scroll_kind::step && self->jump_with_scroll_bar(*resolved, request->kind)) {
       return;
     }
-    run_on(self->scroll_queue, self, [at, distance = request->delta, smooth](state_ptr &target) {
+    // Scroll events go to the window under their location, and moving there
+    // takes the pointer along. So aim at the pointer when it is already over
+    // the target; otherwise at the target's centre, returning the pointer
+    // after.
+    const CGPoint pointer = pointer_location();
+    CGPoint at = resolved->point;
+    std::optional<CGPoint> home;
+    if (CGRectContainsPoint(resolved->frame, pointer) && window_owner_at(pointer) == resolved->pid) {
+      at = pointer;
+    } else {
+      home = pointer;
+    }
+    if (request->kind != scroll_kind::step) {
+      run_on(self->scroll_queue, self,
+             [at, home, kind = request->kind, native = resolved->native](state_ptr &target) {
+               if (!target->stopped) {
+                 target->jump_burst(at, home, kind, native);
+               }
+             });
+      return;
+    }
+    run_on(self->scroll_queue, self, [at, home, distance = request->delta, smooth](state_ptr &target) {
       if (target->stopped) {
         return;
       }
-      target->aim(at);
+      target->aim(at, home);
       target->animator.set_smooth(smooth);
       target->animator.add_distance(distance);
       target->start_timer();

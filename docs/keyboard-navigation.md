@@ -686,12 +686,27 @@ ancestor target, 1.3–1.7 ms with a window search.
 
 **Decided in Phase 0** ([spike results](keyboard-navigation-spikes.md#spike-1-scroll-delivery)):
 **location-tagged scroll events**. Use `CGEventCreateScrollWheelEvent2` in
-pixel units, `CGEventSetLocation` to the target area's centre, and post at the
-HID tap from SpaceHound's marked event source. The cursor never moves. This
-scrolled the right area in Safari, Chrome, Firefox, TextEdit and Finder with
-the cursor parked elsewhere. In Chrome it also scrolled a nested
-`overflow: auto` box rather than the page. `CGEventPostToPid` had no effect
-anywhere. Warp-and-restore also works but isn't needed.
+pixel units, `CGEventSetLocation`, and post at the HID tap from SpaceHound's
+marked event source. This scrolled the right area in Safari, Chrome, Firefox,
+TextEdit and Finder with the cursor parked elsewhere. In Chrome it also
+scrolled a nested `overflow: auto` box rather than the page.
+`CGEventPostToPid` had no effect anywhere.
+
+**Changed after Phase 3:** a located scroll event posted by a trusted
+process moves the pointer to its location, at the HID tap and the session
+tap alike. Phase 0 only checked that the right area scrolled, so this went
+unnoticed until the pointer kept jumping to the middle of the screen in use
+([details](keyboard-navigation-spikes.md#scrolling-moved-the-pointer)). Now:
+
+- When the pointer is over the target area, in a window of the target app
+  (the frontmost window under it, from the window list), the events are
+  located at the pointer. Nothing moves.
+- Otherwise they are located at the area's centre, and once the scroll stops
+  (after the glide, a hold, or a `gg`/`G` burst) the pointer goes back where
+  it was. It is left alone if the user has moved it meanwhile. Before
+  deciding, the scroller waits up to 100 ms for the window server's
+  scroll-event counter to show every posted event applied: a burst posted at
+  once would otherwise carry the pointer off again.
 
 `gg`/`G`: when the scroll area's `AXVerticalScrollBar` has a settable
 `AXValue` (Safari, TextEdit, Finder), set it to 0 or 1, which is exact and
@@ -843,8 +858,9 @@ Status:
   - Browser URL for `urlPattern` rules (Phase 3, which reads the web area for
     hints anyway).
   - Choosing a point that is not over a nested scroll box. Scrolling targets
-    the area's centre, so a map or `overflow: auto` box sitting there
-    scrolls instead of the page (Phase 6).
+    the pointer, or else the area's centre, so a map or `overflow: auto` box
+    sitting there scrolls instead of the page, as with a trackpad
+    (Phase 6).
 
 ### Phase 3: Link hints in the focused window
 
@@ -1011,7 +1027,7 @@ app. Track it before and after changes.
 | Slow hint collection on heavy pages | Search predicate (measured 28–182 ms on a 6,000-control page), visible rows, budgets, key buffering |
 | Web apps with their own single-key shortcuts (Gmail, Docs, Figma) | URL-based app rules, built-in rules for the worst offenders, `passKeys` |
 | Chromium/Electron accessibility overhead and side effects | `AXManualAccessibility` only, never `AXEnhancedUserInterface` by default, plus a user opt-out |
-| Synthetic scroll mis-routing | Resolved in Phase 0: location-tagged events route correctly in every app tested. Remaining: a nested scroller under the target's centre takes the scroll (Phase 6) |
+| Synthetic scroll mis-routing | Resolved in Phase 0: location-tagged events route correctly in every app tested. They also move the pointer, so scrolls aim at the pointer when it is over the target and otherwise put it back (§7.2). Remaining: a nested scroller under that point takes the scroll (Phase 6) |
 | Private-ish attributes (`AXManualAccessibility`, search predicates) changing | Feature-detect at runtime and degrade to the tree walk |
 | Privacy: the feature sees every keystroke | Already true for hotkeys. Keys are classified and discarded, never stored or logged. Document this in the README |
 
